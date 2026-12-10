@@ -58,8 +58,33 @@ Backend::Backend(QObject *parent) : QObject(parent) {
     const QString arch = QSysInfo::currentCpuArchitecture();
     const int ram = readTotalRamMb();
     const bool lowRam = (ram > 0 && ram <= 2500);
-    const int maxH = (arch == "arm64" && lowRam) ? 720 : 1080;
+    const bool lowRamArm = (arch == "arm64" && lowRam);
+    const int maxH = lowRamArm ? 720 : 1080;
     m_hwLabel = QString("%1 · %2p · libmpv").arg(arch).arg(maxH);
+#ifdef OMARCHY_HAS_WEBENGINE
+    m_webEngineAvailable = !lowRamArm;
+#else
+    m_webEngineAvailable = false;
+#endif
+
+    auto addService = [&](const QString &id, const QString &name, const QString &badge,
+                          const QString &color, const QString &url, bool native) {
+        QVariantMap s;
+        s.insert("id", id);
+        s.insert("name", name);
+        s.insert("badge", badge);
+        s.insert("color", color);
+        s.insert("url", url);
+        s.insert("native", native);
+        m_services.append(s);
+    };
+    addService("youtube", "YouTube", "▶", "#FF0000", "https://www.youtube.com", true);
+    addService("netflix", "Netflix", "N", "#E50914", "https://www.netflix.com", false);
+    addService("prime", "Prime Video", "P", "#00A8E1", "https://www.primevideo.com", false);
+    addService("disney", "Disney+", "D+", "#113CCF", "https://www.disneyplus.com", false);
+    addService("max", "Max", "M", "#002BE7", "https://play.max.com", false);
+    addService("iplayer", "BBC iPlayer", "iP", "#FF4C98", "https://www.bbc.co.uk/iplayer", false);
+
     m_siriRemoteConnected = detectSiriRemote();
     m_statusMessage = tr("Press / to search YouTube or pick an app below");
 }
@@ -293,8 +318,44 @@ void Backend::launchWebApp(const QString &id, const QString &url) {
     setStatus(tr("Launched %1").arg(id));
 }
 
+void Backend::openService(const QString &id) {
+    if (id == "youtube") {
+        closeWebService();
+        return;
+    }
+    for (const QVariant &v : m_services) {
+        const QVariantMap svc = v.toMap();
+        if (svc.value("id").toString() != id)
+            continue;
+        const QString name = svc.value("name").toString();
+        const QString url = svc.value("url").toString();
+        if (m_webEngineAvailable) {
+            if (m_playing)
+                stopPlayback();
+            m_activeServiceId = id;
+            m_activeServiceName = name;
+            m_activeWebUrl = url;
+            emit activeServiceChanged();
+            setStatus(tr("Streaming %1").arg(name));
+        } else {
+            launchWebApp(id, url);
+        }
+        return;
+    }
+}
+
+void Backend::closeWebService() {
+    if (m_activeServiceId == "youtube" && m_activeWebUrl.isEmpty())
+        return;
+    m_activeServiceId = QStringLiteral("youtube");
+    m_activeServiceName = QStringLiteral("YouTube");
+    m_activeWebUrl.clear();
+    emit activeServiceChanged();
+    setStatus(tr("Press / to search YouTube or pick an app below"));
+}
+
 void Backend::launchNetflix() {
-    launchWebApp("netflix", "https://www.netflix.com");
+    openService("netflix");
 }
 
 void Backend::launchYouTubeWeb() {

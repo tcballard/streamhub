@@ -20,7 +20,7 @@ ApplicationWindow {
     Material.foreground: theme.foreground
 
     readonly property bool rightToLeft: Qt.application.layoutDirection === Qt.RightToLeft
-    readonly property bool typing: searchField.activeFocus
+    readonly property bool typing: searchField.activeFocus || backend.activeWebUrl.length > 0
     property int selectedIndex: -1
     property bool osdVisible: true
     property bool muted: false
@@ -183,10 +183,12 @@ ApplicationWindow {
             } else if (backend.playing) {
                 if (playerLoader.item) playerLoader.item.stop()
                 backend.stopPlayback()
-            } else if (win.typing) {
-                browseRoot.forceActiveFocus()
             } else if (win.visibility === Window.FullScreen) {
                 win.visibility = Window.Windowed
+            } else if (backend.activeWebUrl.length > 0) {
+                backend.closeWebService()
+            } else if (searchField.activeFocus) {
+                browseRoot.forceActiveFocus()
             } else {
                 backend.clearResults()
             }
@@ -205,6 +207,7 @@ ApplicationWindow {
         Rectangle {
             Layout.fillHeight: true
             Layout.preferredWidth: 72
+            visible: !(backend.activeWebUrl.length > 0 && win.visibility === Window.FullScreen)
             color: theme.colors.lighter_background || theme.background
 
             Rectangle {
@@ -218,40 +221,25 @@ ApplicationWindow {
 
             ColumnLayout {
                 anchors.fill: parent
-                anchors.topMargin: 18
+                anchors.topMargin: 16
                 anchors.bottomMargin: 16
-                spacing: 10
-
-                // Brand emblem
-                Rectangle {
-                    Layout.alignment: Qt.AlignHCenter
-                    Layout.preferredWidth: 42
-                    Layout.preferredHeight: 30
-                    radius: Math.min(8, theme.radius > 0 ? theme.radius : 8)
-                    color: "#FF0000"
-                    Label {
-                        anchors.centerIn: parent
-                        text: "▶"
-                        font.pixelSize: 13
-                        color: "#FFFFFF"
-                    }
-                }
-
-                Item { Layout.preferredHeight: 10 }
+                spacing: 8
 
                 // Search nav button
                 Rectangle {
                     Layout.alignment: Qt.AlignHCenter
-                    Layout.preferredWidth: 48
-                    Layout.preferredHeight: 48
+                    Layout.preferredWidth: 46
+                    Layout.preferredHeight: 44
                     radius: Math.min(12, theme.radius > 0 ? theme.radius : 10)
-                    color: navSearchMouse.containsMouse || win.typing ? theme.colors.selection : "transparent"
+                    color: navSearchMouse.containsMouse || searchField.activeFocus ? theme.colors.selection : "transparent"
+                    ToolTip.visible: navSearchMouse.containsMouse
+                    ToolTip.text: qsTr("Search YouTube")
 
                     Label {
                         anchors.centerIn: parent
                         text: "⌕"
                         font.pixelSize: 22
-                        color: win.typing ? theme.accent : theme.foreground
+                        color: searchField.activeFocus ? theme.accent : theme.foreground
                     }
                     MouseArea {
                         id: navSearchMouse
@@ -259,72 +247,77 @@ ApplicationWindow {
                         hoverEnabled: true
                         cursorShape: Qt.PointingHandCursor
                         onClicked: {
+                            backend.closeWebService()
                             searchField.forceActiveFocus()
                             searchField.selectAll()
                         }
                     }
                 }
 
-                // Home / YouTube nav button
                 Rectangle {
                     Layout.alignment: Qt.AlignHCenter
-                    Layout.preferredWidth: 48
-                    Layout.preferredHeight: 48
-                    radius: Math.min(12, theme.radius > 0 ? theme.radius : 10)
-                    color: navHomeMouse.containsMouse ? theme.colors.selection : "transparent"
-
-                    Rectangle {
-                        anchors.left: parent.left
-                        anchors.leftMargin: -12
-                        anchors.verticalCenter: parent.verticalCenter
-                        width: 4
-                        height: 24
-                        radius: 2
-                        color: theme.accent
-                    }
-
-                    Label {
-                        anchors.centerIn: parent
-                        text: "⌂"
-                        font.pixelSize: 22
-                        color: theme.accent
-                    }
-                    MouseArea {
-                        id: navHomeMouse
-                        anchors.fill: parent
-                        hoverEnabled: true
-                        acceptedButtons: Qt.LeftButton | Qt.RightButton
-                        cursorShape: Qt.PointingHandCursor
-                        onClicked: (mouse) => {
-                            if (mouse.button === Qt.RightButton)
-                                backend.launchYouTubeWeb()
-                            else
-                                backend.loadCategory("Trending")
-                        }
-                    }
+                    Layout.preferredWidth: 32
+                    Layout.preferredHeight: 1
+                    color: theme.colors.selection
                 }
 
-                // Netflix nav button
-                Rectangle {
-                    Layout.alignment: Qt.AlignHCenter
-                    Layout.preferredWidth: 48
-                    Layout.preferredHeight: 48
-                    radius: Math.min(12, theme.radius > 0 ? theme.radius : 10)
-                    color: navNfMouse.containsMouse ? theme.colors.selection : "transparent"
+                // All streaming services (YouTube, Netflix, Prime Video, Disney+, Max, BBC iPlayer)
+                Repeater {
+                    model: backend.services
+                    delegate: Rectangle {
+                        id: svcBtn
+                        required property var modelData
+                        readonly property bool active: backend.activeServiceId === modelData.id
+                        Layout.alignment: Qt.AlignHCenter
+                        Layout.preferredWidth: 48
+                        Layout.preferredHeight: 46
+                        radius: Math.min(12, theme.radius > 0 ? theme.radius : 10)
+                        color: active || svcMouse.containsMouse ? theme.colors.selection : "transparent"
+                        ToolTip.visible: svcMouse.containsMouse
+                        ToolTip.text: modelData.name
 
-                    Label {
-                        anchors.centerIn: parent
-                        text: "N"
-                        font.pixelSize: 22
-                        font.weight: Font.Black
-                        color: "#E50914"
-                    }
-                    MouseArea {
-                        id: navNfMouse
-                        anchors.fill: parent
-                        hoverEnabled: true
-                        cursorShape: Qt.PointingHandCursor
-                        onClicked: backend.launchNetflix()
+                        Rectangle {
+                            visible: svcBtn.active
+                            anchors.left: parent.left
+                            anchors.leftMargin: -12
+                            anchors.verticalCenter: parent.verticalCenter
+                            width: 4
+                            height: 24
+                            radius: 2
+                            color: svcBtn.modelData.color
+                        }
+
+                        Rectangle {
+                            anchors.centerIn: parent
+                            width: 34
+                            height: 28
+                            radius: 7
+                            color: svcBtn.active ? svcBtn.modelData.color : "transparent"
+                            border.width: svcBtn.active ? 0 : 1
+                            border.color: svcMouse.containsMouse ? svcBtn.modelData.color : theme.colors.selection
+
+                            Label {
+                                anchors.centerIn: parent
+                                text: svcBtn.modelData.badge
+                                font.pixelSize: svcBtn.modelData.badge.length > 1 ? 12 : 15
+                                font.weight: Font.Black
+                                color: svcBtn.active ? "#FFFFFF" : svcBtn.modelData.color
+                            }
+                        }
+
+                        MouseArea {
+                            id: svcMouse
+                            anchors.fill: parent
+                            hoverEnabled: true
+                            acceptedButtons: Qt.LeftButton | Qt.RightButton
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: (mouse) => {
+                                if (svcBtn.modelData.id === "youtube" && mouse.button === Qt.RightButton)
+                                    backend.launchYouTubeWeb()
+                                else
+                                    backend.openService(svcBtn.modelData.id)
+                            }
+                        }
                     }
                 }
 
@@ -371,12 +364,33 @@ ApplicationWindow {
             }
         }
 
-        // ── Main Content Area ──────────────────────────────────────────────
+        // ── Embedded Web Service Pane (Netflix, Prime, Disney+, Max, iPlayer) ──
+        Loader {
+            id: webServiceLoader
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+            active: backend.webEngineAvailable && backend.activeWebUrl.length > 0
+            visible: active
+            source: active ? "qrc:/WebServicePane.qml" : ""
+            onLoaded: {
+                if (item) {
+                    item.serviceName = Qt.binding(() => backend.activeServiceName)
+                    item.serviceUrl = Qt.binding(() => backend.activeWebUrl)
+                    item.requestClose.connect(() => backend.closeWebService())
+                    item.requestFullscreen.connect((on) => {
+                        win.visibility = on ? Window.FullScreen : Window.Windowed
+                    })
+                }
+            }
+        }
+
+        // ── Main Content Area (YouTube Home & Search Grid) ─────────────────
         ColumnLayout {
             Layout.fillWidth: true
             Layout.fillHeight: true
             Layout.margins: 22
             spacing: 16
+            visible: !webServiceLoader.active
 
             // ── Top Search & Status Header ─────────────────────────────────
             RowLayout {

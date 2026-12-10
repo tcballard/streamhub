@@ -1,5 +1,7 @@
 // omarchy-streaming — one line on what it does.
 
+#include <QDir>
+#include <QFileInfo>
 #include <QGuiApplication>
 #include <QIcon>
 #include <QKeySequence>
@@ -12,10 +14,56 @@
 #include <QUrl>
 #include <clocale>
 
+#ifdef OMARCHY_HAS_WEBENGINE
+#include <QtWebEngineQuick/qtwebenginequickglobal.h>
+#endif
+
 #include "backend.h"
 #include "mpvitem.h"
 #include "theme.h"
 #include "translator.h"
+
+namespace {
+
+#ifdef OMARCHY_HAS_WEBENGINE
+void configureWebEngineEnvironment() {
+    QString flags = qEnvironmentVariable("QTWEBENGINE_CHROMIUM_FLAGS");
+    auto addFlag = [&](const QString &flag) {
+        if (!flags.contains(flag)) {
+            if (!flags.isEmpty())
+                flags += ' ';
+            flags += flag;
+        }
+    };
+
+    // Locate Widevine CDM for Netflix / Prime Video / Disney+ / Max on x86_64 and arm64.
+    if (!flags.contains("--widevine-path")) {
+        const QString home = QDir::homePath();
+        const QStringList candidates = {
+            "/opt/google/chrome/WidevineCdm/_platform_specific/linux_x64/libwidevinecdm.so",
+            "/opt/google/chrome-beta/WidevineCdm/_platform_specific/linux_x64/libwidevinecdm.so",
+            "/usr/lib/chromium/WidevineCdm/_platform_specific/linux_x64/libwidevinecdm.so",
+            "/opt/brave.com/brave/WidevineCdm/_platform_specific/linux_x64/libwidevinecdm.so",
+            "/opt/vivaldi/WidevineCdm/_platform_specific/linux_x64/libwidevinecdm.so",
+            "/usr/lib/qt6/plugins/ppapi/libwidevinecdm.so",
+            "/opt/WidevineCdm/_platform_specific/linux_arm64/libwidevinecdm.so",
+            home + "/.local/share/omarchy-streaming/widevine/libwidevinecdm.so",
+        };
+        for (const QString &path : candidates) {
+            if (QFileInfo::exists(path)) {
+                addFlag(QString("--widevine-path=%1").arg(path));
+                break;
+            }
+        }
+    }
+
+    addFlag("--autoplay-policy=no-user-gesture-required");
+    addFlag("--enable-features=VaapiVideoDecodeLinuxGL");
+    qputenv("QTWEBENGINE_CHROMIUM_FLAGS", flags.toUtf8());
+}
+#endif
+
+} // namespace
 
 int main(int argc, char *argv[]) {
     // Embedded libmpv uses OpenGL FBO rendering inside Qt Quick.
@@ -24,6 +72,10 @@ int main(int argc, char *argv[]) {
     if (qEnvironmentVariableIsEmpty("OMARCHY_LOOK_SCREENSHOT")
         && qEnvironmentVariable("QT_QPA_PLATFORM") != "offscreen") {
         QQuickWindow::setGraphicsApi(QSGRendererInterface::OpenGL);
+#ifdef OMARCHY_HAS_WEBENGINE
+        configureWebEngineEnvironment();
+        QtWebEngineQuick::initialize();
+#endif
     }
 
     QGuiApplication app(argc, argv);

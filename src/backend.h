@@ -8,7 +8,12 @@
 class Backend : public QObject {
     Q_OBJECT
     Q_PROPERTY(QVariantList results READ results NOTIFY resultsChanged)
+    Q_PROPERTY(QVariantList services READ services CONSTANT)
     Q_PROPERTY(QString activeCategory READ activeCategory NOTIFY activeCategoryChanged)
+    Q_PROPERTY(QString activeServiceId READ activeServiceId NOTIFY activeServiceChanged)
+    Q_PROPERTY(QString activeServiceName READ activeServiceName NOTIFY activeServiceChanged)
+    Q_PROPERTY(QString activeWebUrl READ activeWebUrl NOTIFY activeServiceChanged)
+    Q_PROPERTY(bool webEngineAvailable READ webEngineAvailable CONSTANT)
     Q_PROPERTY(bool searching READ searching NOTIFY searchingChanged)
     Q_PROPERTY(bool playing READ playing NOTIFY playingChanged)
     Q_PROPERTY(QString currentUrl READ currentUrl NOTIFY currentVideoChanged)
@@ -23,7 +28,12 @@ public:
     ~Backend() override;
 
     QVariantList results() const { return m_results; }
+    QVariantList services() const { return m_services; }
     QString activeCategory() const { return m_activeCategory; }
+    QString activeServiceId() const { return m_activeServiceId; }
+    QString activeServiceName() const { return m_activeServiceName; }
+    QString activeWebUrl() const { return m_activeWebUrl; }
+    bool webEngineAvailable() const { return m_webEngineAvailable; }
     bool searching() const { return m_searching; }
     bool playing() const { return m_playing; }
     QString currentUrl() const { return m_currentUrl; }
@@ -35,6 +45,8 @@ public:
 
     Q_INVOKABLE void searchYouTube(const QString &query);
     Q_INVOKABLE void loadCategory(const QString &category);
+    Q_INVOKABLE void openService(const QString &id);
+    Q_INVOKABLE void closeWebService();
     Q_INVOKABLE void playVideo(const QString &url, const QString &title, const QString &channel = {});
     Q_INVOKABLE void stopPlayback();
     Q_INVOKABLE void clearResults();
@@ -48,6 +60,7 @@ public:
 signals:
     void resultsChanged();
     void activeCategoryChanged();
+    void activeServiceChanged();
     void searchingChanged();
     void playingChanged();
     void currentVideoChanged();
@@ -63,6 +76,11 @@ private:
     QString m_pendingQuery;
     QString m_activeCategory;
     QVariantList m_results;
+    QVariantList m_services;
+    QString m_activeServiceId = QStringLiteral("youtube");
+    QString m_activeServiceName = QStringLiteral("YouTube");
+    QString m_activeWebUrl;
+    bool m_webEngineAvailable = false;
     bool m_searching = false;
     bool m_playing = false;
     QString m_currentUrl;

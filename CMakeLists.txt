@@ -10,6 +10,7 @@ if(NOT CMAKE_BUILD_TYPE)
 endif()
 
 find_package(Qt6 REQUIRED COMPONENTS Core Gui Network OpenGL Qml Quick QuickControls2 DBus Test)
+find_package(Qt6 QUIET COMPONENTS WebEngineQuick)
 find_package(PkgConfig REQUIRED)
 pkg_check_modules(MPV REQUIRED IMPORTED_TARGET mpv)
 
@@ -21,6 +22,10 @@ add_library(omarchy-streaming_core STATIC ${omarchy-streaming_sources})
 target_include_directories(omarchy-streaming_core PUBLIC src)
 target_link_libraries(omarchy-streaming_core PUBLIC
   Qt6::Core Qt6::Gui Qt6::Network Qt6::OpenGL Qt6::Qml Qt6::Quick Qt6::QuickControls2 Qt6::DBus PkgConfig::MPV)
+if(TARGET Qt6::WebEngineQuick)
+  target_link_libraries(omarchy-streaming_core PUBLIC Qt6::WebEngineQuick)
+  target_compile_definitions(omarchy-streaming_core PUBLIC OMARCHY_HAS_WEBENGINE=1)
+endif()
 target_compile_options(omarchy-streaming_core PUBLIC -Wall -Wextra)
 
 add_executable(omarchy-streaming src/main.cpp src/resources.qrc)

@@ -221,6 +221,20 @@ private slots:
         QCOMPARE(backend.formatTime(3661), QString("1:01:01"));
     }
 
+    void servicesIncludeMajorPlatforms() {
+        Backend backend;
+        QCOMPARE(backend.services().size(), 6);
+        QCOMPARE(backend.activeServiceId(), QString("youtube"));
+        if (backend.webEngineAvailable()) {
+            backend.openService("netflix");
+            QCOMPARE(backend.activeServiceId(), QString("netflix"));
+            QCOMPARE(backend.activeWebUrl(), QString("https://www.netflix.com"));
+            backend.closeWebService();
+            QCOMPARE(backend.activeServiceId(), QString("youtube"));
+            QVERIFY(backend.activeWebUrl().isEmpty());
+        }
+    }
+
     void themeFallsBack() {
         QTemporaryDir dir;
         Theme theme(dir.path());
