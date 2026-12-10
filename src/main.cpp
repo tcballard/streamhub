@@ -85,6 +85,8 @@ int main(int argc, char *argv[]) {
                 window->grabWindow().save(shot);
             QCoreApplication::quit();
         });
+    } else {
+        QTimer::singleShot(0, &backend, [&backend] { backend.loadCategory("Trending"); });
     }
 
     return app.exec();

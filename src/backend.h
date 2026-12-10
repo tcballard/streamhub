@@ -8,6 +8,7 @@
 class Backend : public QObject {
     Q_OBJECT
     Q_PROPERTY(QVariantList results READ results NOTIFY resultsChanged)
+    Q_PROPERTY(QString activeCategory READ activeCategory NOTIFY activeCategoryChanged)
     Q_PROPERTY(bool searching READ searching NOTIFY searchingChanged)
     Q_PROPERTY(bool playing READ playing NOTIFY playingChanged)
     Q_PROPERTY(QString currentUrl READ currentUrl NOTIFY currentVideoChanged)
@@ -22,6 +23,7 @@ public:
     ~Backend() override;
 
     QVariantList results() const { return m_results; }
+    QString activeCategory() const { return m_activeCategory; }
     bool searching() const { return m_searching; }
     bool playing() const { return m_playing; }
     QString currentUrl() const { return m_currentUrl; }
@@ -32,6 +34,7 @@ public:
     bool siriRemoteConnected() const { return m_siriRemoteConnected; }
 
     Q_INVOKABLE void searchYouTube(const QString &query);
+    Q_INVOKABLE void loadCategory(const QString &category);
     Q_INVOKABLE void playVideo(const QString &url, const QString &title, const QString &channel = {});
     Q_INVOKABLE void stopPlayback();
     Q_INVOKABLE void clearResults();
@@ -44,6 +47,7 @@ public:
 
 signals:
     void resultsChanged();
+    void activeCategoryChanged();
     void searchingChanged();
     void playingChanged();
     void currentVideoChanged();
@@ -57,6 +61,7 @@ private:
 
     QProcess *m_searchProc = nullptr;
     QString m_pendingQuery;
+    QString m_activeCategory;
     QVariantList m_results;
     bool m_searching = false;
     bool m_playing = false;

@@ -6,10 +6,10 @@ import OmarchyStreaming 1.0
 
 ApplicationWindow {
     id: win
-    width: 1020
-    height: 680
-    minimumWidth: 680
-    minimumHeight: 480
+    width: 1280
+    height: 760
+    minimumWidth: 760
+    minimumHeight: 520
     visible: true
     title: "Omarchy Streaming"
     color: theme.background
@@ -22,12 +22,40 @@ ApplicationWindow {
     readonly property bool rightToLeft: Qt.application.layoutDirection === Qt.RightToLeft
     readonly property bool typing: searchField.activeFocus
     property int selectedIndex: -1
+    property bool osdVisible: true
+    property bool muted: false
+    property real savedVolume: 100
+    readonly property var categories: ["Trending", "Tech", "Music", "Gaming", "News", "Science"]
+    readonly property var featuredVideo: (selectedIndex >= 0 && selectedIndex < backend.results.length)
+                                         ? backend.results[selectedIndex]
+                                         : (backend.results.length > 0 ? backend.results[0] : null)
 
     Connections {
         target: backend
         function onResultsChanged() {
             win.selectedIndex = backend.results.length > 0 ? 0 : -1
         }
+        function onPlayingChanged() {
+            if (backend.playing) {
+                win.wakeOsd()
+            }
+        }
+    }
+
+    Timer {
+        id: osdTimer
+        interval: 3000
+        repeat: false
+        onTriggered: {
+            if (backend.playing && playerLoader.item && !playerLoader.item.paused && !playerLoader.item.buffering) {
+                win.osdVisible = false
+            }
+        }
+    }
+
+    function wakeOsd() {
+        win.osdVisible = true
+        osdTimer.restart()
     }
 
     function playSelected() {
@@ -41,6 +69,25 @@ ApplicationWindow {
         win.visibility = (win.visibility === Window.FullScreen) ? Window.Windowed : Window.FullScreen
     }
 
+    function toggleMute() {
+        if (!playerLoader.item)
+            return
+        if (win.muted) {
+            win.muted = false
+            playerLoader.item.setVolume(win.savedVolume > 0 ? win.savedVolume : 100)
+        } else {
+            win.savedVolume = playerLoader.item.volume > 0 ? playerLoader.item.volume : 100
+            win.muted = true
+            playerLoader.item.setVolume(0)
+        }
+        win.wakeOsd()
+    }
+
+    function gridColumns() {
+        return Math.max(2, Math.floor(resultsGrid.width / 290))
+    }
+
+    // ─── Keyboard & Siri Remote Shortcuts ──────────────────────────────────
     Shortcut {
         sequence: "?"
         enabled: !win.typing
@@ -62,37 +109,64 @@ ApplicationWindow {
     Shortcut {
         sequence: "F"
         enabled: !win.typing
-        onActivated: win.toggleFullscreen()
+        onActivated: {
+            win.toggleFullscreen()
+            if (backend.playing) win.wakeOsd()
+        }
+    }
+    Shortcut {
+        sequence: "M"
+        enabled: !win.typing && backend.playing
+        onActivated: win.toggleMute()
     }
     Shortcut {
         sequence: "Space"
         enabled: !win.typing && backend.playing
-        onActivated: if (playerLoader.item) playerLoader.item.togglePause()
+        onActivated: {
+            if (playerLoader.item) playerLoader.item.togglePause()
+            win.wakeOsd()
+        }
     }
     Shortcut {
         sequence: "Left"
-        enabled: !win.typing && backend.playing
-        onActivated: if (playerLoader.item) playerLoader.item.seekRelative(-10)
+        enabled: !win.typing
+        onActivated: {
+            if (backend.playing) {
+                if (playerLoader.item) playerLoader.item.seekRelative(-10)
+                win.wakeOsd()
+            } else if (backend.results.length > 0) {
+                win.selectedIndex = Math.max(0, win.selectedIndex - 1)
+                resultsGrid.positionViewAtIndex(win.selectedIndex, GridView.Contain)
+            }
+        }
     }
     Shortcut {
         sequence: "Right"
-        enabled: !win.typing && backend.playing
-        onActivated: if (playerLoader.item) playerLoader.item.seekRelative(10)
+        enabled: !win.typing
+        onActivated: {
+            if (backend.playing) {
+                if (playerLoader.item) playerLoader.item.seekRelative(10)
+                win.wakeOsd()
+            } else if (backend.results.length > 0) {
+                win.selectedIndex = Math.min(backend.results.length - 1, win.selectedIndex + 1)
+                resultsGrid.positionViewAtIndex(win.selectedIndex, GridView.Contain)
+            }
+        }
     }
     Shortcut {
         sequence: "Up"
         enabled: !win.typing && !backend.playing && backend.results.length > 0
         onActivated: {
-            win.selectedIndex = Math.max(0, win.selectedIndex - 1)
-            resultsList.positionViewAtIndex(win.selectedIndex, ListView.Contain)
+            win.selectedIndex = Math.max(0, win.selectedIndex - win.gridColumns())
+            resultsGrid.positionViewAtIndex(win.selectedIndex, GridView.Contain)
         }
     }
     Shortcut {
         sequence: "Down"
         enabled: !win.typing && !backend.playing && backend.results.length > 0
         onActivated: {
-            win.selectedIndex = Math.min(backend.results.length - 1, win.selectedIndex + 1)
-            resultsList.positionViewAtIndex(win.selectedIndex, ListView.Contain)
+            win.selectedIndex = Math.min(backend.results.length - 1, win.selectedIndex + win.gridColumns())
+            resultsGrid.positionViewAtIndex(win.selectedIndex, GridView.Contain)
         }
     }
     Shortcut {
@@ -119,127 +193,104 @@ ApplicationWindow {
         }
     }
 
-    Item {
+    // ─── Browse / TV Home View ─────────────────────────────────────────────
+    RowLayout {
         id: browseRoot
         anchors.fill: parent
-        LayoutMirroring.enabled: win.rightToLeft
-        LayoutMirroring.childrenInherit: true
+        spacing: 0
+        visible: !backend.playing
+        focus: !backend.playing
 
-        // ── Browse & Search View ───────────────────────────────────────────
-        ColumnLayout {
-            anchors.fill: parent
-            anchors.margins: 24
-            spacing: 18
-            visible: !backend.playing
+        // ── Left TV Navigation Rail (YouTube TV / Netflix TV style) ────────
+        Rectangle {
+            Layout.fillHeight: true
+            Layout.preferredWidth: 72
+            color: theme.colors.lighter_background || theme.background
 
-            RowLayout {
-                Layout.fillWidth: true
-                spacing: 12
-
-                ColumnLayout {
-                    spacing: 2
-                    Label {
-                        text: "Omarchy Streaming"
-                        font.pixelSize: 24
-                        font.weight: Font.DemiBold
-                        color: theme.foreground
-                    }
-                    Label {
-                        objectName: "statusLabel"
-                        text: backend.statusMessage
-                        font.pixelSize: 13
-                        color: theme.colors.muted || theme.foreground
-                        opacity: 0.85
-                    }
-                }
-
-                Item { Layout.fillWidth: true }
-
-                Rectangle {
-                    radius: Math.min(6, theme.radius)
-                    color: theme.colors.lighter_background || theme.colors.selection
-                    implicitHeight: 28
-                    implicitWidth: hwText.implicitWidth + 18
-                    Label {
-                        id: hwText
-                        anchors.centerIn: parent
-                        text: backend.hwLabel
-                        font.pixelSize: 12
-                        font.family: "monospace"
-                        color: theme.colors.cyan || theme.accent
-                    }
-                }
-
-                Rectangle {
-                    radius: Math.min(6, theme.radius)
-                    color: theme.colors.lighter_background || theme.colors.selection
-                    implicitHeight: 28
-                    implicitWidth: remoteLabel.implicitWidth + 18
-                    Label {
-                        id: remoteLabel
-                        anchors.centerIn: parent
-                        text: backend.siriRemoteConnected ? qsTr("Siri Remote") : qsTr("No Remote")
-                        font.pixelSize: 12
-                        color: backend.siriRemoteConnected ? (theme.colors.green || theme.accent) : (theme.colors.muted || theme.foreground)
-                    }
-                }
+            Rectangle {
+                anchors.top: parent.top
+                anchors.bottom: parent.bottom
+                anchors.right: parent.right
+                width: 1
+                color: theme.colors.selection
+                opacity: 0.7
             }
 
-            // Bundled Apps Row
-            RowLayout {
-                Layout.fillWidth: true
-                spacing: 14
+            ColumnLayout {
+                anchors.fill: parent
+                anchors.topMargin: 18
+                anchors.bottomMargin: 16
+                spacing: 10
 
+                // Brand emblem
                 Rectangle {
-                    Layout.fillWidth: true
-                    implicitHeight: 84
-                    radius: theme.radius
-                    color: ytMouse.containsMouse ? theme.colors.selection : (theme.colors.lighter_background || theme.background)
-                    border.width: 1
-                    border.color: ytMouse.containsMouse ? (theme.colors.red || theme.accent) : theme.colors.selection
+                    Layout.alignment: Qt.AlignHCenter
+                    Layout.preferredWidth: 42
+                    Layout.preferredHeight: 30
+                    radius: Math.min(8, theme.radius > 0 ? theme.radius : 8)
+                    color: "#FF0000"
+                    Label {
+                        anchors.centerIn: parent
+                        text: "▶"
+                        font.pixelSize: 13
+                        color: "#FFFFFF"
+                    }
+                }
 
-                    RowLayout {
+                Item { Layout.preferredHeight: 10 }
+
+                // Search nav button
+                Rectangle {
+                    Layout.alignment: Qt.AlignHCenter
+                    Layout.preferredWidth: 48
+                    Layout.preferredHeight: 48
+                    radius: Math.min(12, theme.radius > 0 ? theme.radius : 10)
+                    color: navSearchMouse.containsMouse || win.typing ? theme.colors.selection : "transparent"
+
+                    Label {
+                        anchors.centerIn: parent
+                        text: "⌕"
+                        font.pixelSize: 22
+                        color: win.typing ? theme.accent : theme.foreground
+                    }
+                    MouseArea {
+                        id: navSearchMouse
                         anchors.fill: parent
-                        anchors.margins: 14
-                        spacing: 14
-
-                        Rectangle {
-                            Layout.preferredWidth: 44
-                            Layout.preferredHeight: 44
-                            radius: Math.min(8, theme.radius)
-                            color: theme.background
-                            border.width: 1
-                            border.color: theme.colors.red || theme.accent
-                            Label {
-                                anchors.centerIn: parent
-                                text: "MPV"
-                                font.pixelSize: 11
-                                font.bold: true
-                                font.family: "monospace"
-                                color: theme.colors.red || theme.accent
-                            }
-                        }
-
-                        ColumnLayout {
-                            Layout.fillWidth: true
-                            spacing: 2
-                            Label {
-                                text: "YouTube"
-                                font.pixelSize: 17
-                                font.weight: Font.DemiBold
-                            }
-                            Label {
-                                text: qsTr("In-window libmpv playback (right-click for web)")
-                                font.pixelSize: 12
-                                opacity: 0.7
-                                elide: Text.ElideRight
-                                Layout.fillWidth: true
-                            }
+                        hoverEnabled: true
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: {
+                            searchField.forceActiveFocus()
+                            searchField.selectAll()
                         }
                     }
+                }
 
+                // Home / YouTube nav button
+                Rectangle {
+                    Layout.alignment: Qt.AlignHCenter
+                    Layout.preferredWidth: 48
+                    Layout.preferredHeight: 48
+                    radius: Math.min(12, theme.radius > 0 ? theme.radius : 10)
+                    color: navHomeMouse.containsMouse ? theme.colors.selection : "transparent"
+
+                    Rectangle {
+                        anchors.left: parent.left
+                        anchors.leftMargin: -12
+                        anchors.verticalCenter: parent.verticalCenter
+                        width: 4
+                        height: 24
+                        radius: 2
+                        color: theme.accent
+                    }
+
+                    Label {
+                        anchors.centerIn: parent
+                        text: "⌂"
+                        font.pixelSize: 22
+                        color: theme.accent
+                    }
                     MouseArea {
-                        id: ytMouse
+                        id: navHomeMouse
                         anchors.fill: parent
                         hoverEnabled: true
                         acceptedButtons: Qt.LeftButton | Qt.RightButton
@@ -248,61 +299,223 @@ ApplicationWindow {
                             if (mouse.button === Qt.RightButton)
                                 backend.launchYouTubeWeb()
                             else
-                                searchField.forceActiveFocus()
+                                backend.loadCategory("Trending")
                         }
                     }
                 }
 
+                // Netflix nav button
                 Rectangle {
-                    Layout.fillWidth: true
-                    implicitHeight: 84
-                    radius: theme.radius
-                    color: nfMouse.containsMouse ? theme.colors.selection : (theme.colors.lighter_background || theme.background)
-                    border.width: 1
-                    border.color: nfMouse.containsMouse ? (theme.colors.orange || theme.accent) : theme.colors.selection
+                    Layout.alignment: Qt.AlignHCenter
+                    Layout.preferredWidth: 48
+                    Layout.preferredHeight: 48
+                    radius: Math.min(12, theme.radius > 0 ? theme.radius : 10)
+                    color: navNfMouse.containsMouse ? theme.colors.selection : "transparent"
 
-                    RowLayout {
+                    Label {
+                        anchors.centerIn: parent
+                        text: "N"
+                        font.pixelSize: 22
+                        font.weight: Font.Black
+                        color: "#E50914"
+                    }
+                    MouseArea {
+                        id: navNfMouse
                         anchors.fill: parent
-                        anchors.margins: 14
-                        spacing: 14
+                        hoverEnabled: true
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: backend.launchNetflix()
+                    }
+                }
 
-                        Rectangle {
-                            Layout.preferredWidth: 44
-                            Layout.preferredHeight: 44
-                            radius: Math.min(8, theme.radius)
-                            color: theme.background
-                            border.width: 1
-                            border.color: theme.colors.orange || theme.accent
-                            Label {
-                                anchors.centerIn: parent
-                                text: "DRM"
-                                font.pixelSize: 11
-                                font.bold: true
-                                font.family: "monospace"
-                                color: theme.colors.orange || theme.accent
-                            }
-                        }
+                Item { Layout.fillHeight: true }
 
-                        ColumnLayout {
-                            Layout.fillWidth: true
-                            spacing: 2
-                            Label {
-                                text: "Netflix"
-                                font.pixelSize: 17
-                                font.weight: Font.DemiBold
-                            }
-                            Label {
-                                text: qsTr("Frameless DRM webapp (Kodi on aarch64)")
-                                font.pixelSize: 12
-                                opacity: 0.7
-                                elide: Text.ElideRight
-                                Layout.fillWidth: true
-                            }
+                // Remote status dot
+                Rectangle {
+                    Layout.alignment: Qt.AlignHCenter
+                    Layout.preferredWidth: 10
+                    Layout.preferredHeight: 10
+                    radius: 5
+                    color: backend.siriRemoteConnected ? (theme.colors.green || "#22C55E") : theme.colors.selection
+                    ToolTip.visible: remoteDotMouse.containsMouse
+                    ToolTip.text: backend.siriRemoteConnected ? qsTr("Siri Remote") : qsTr("No Remote")
+                    MouseArea {
+                        id: remoteDotMouse
+                        anchors.fill: parent
+                        hoverEnabled: true
+                    }
+                }
+
+                // Shortcuts (?) button
+                Rectangle {
+                    Layout.alignment: Qt.AlignHCenter
+                    Layout.preferredWidth: 44
+                    Layout.preferredHeight: 44
+                    radius: Math.min(10, theme.radius > 0 ? theme.radius : 8)
+                    color: navHelpMouse.containsMouse ? theme.colors.selection : "transparent"
+                    Label {
+                        anchors.centerIn: parent
+                        text: "?"
+                        font.pixelSize: 16
+                        font.bold: true
+                        opacity: 0.75
+                    }
+                    MouseArea {
+                        id: navHelpMouse
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: help.open()
+                    }
+                }
+            }
+        }
+
+        // ── Main Content Area ──────────────────────────────────────────────
+        ColumnLayout {
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+            Layout.margins: 22
+            spacing: 16
+
+            // ── Top Search & Status Header ─────────────────────────────────
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: 12
+
+                // Search bar (YouTube pill style)
+                TextField {
+                    id: searchField
+                    objectName: "searchField"
+                    Layout.fillWidth: true
+                    Layout.maximumWidth: 560
+                    placeholderText: qsTr("Search YouTube...")
+                    font.pixelSize: 14
+                    leftPadding: 16
+                    rightPadding: 16
+                    onAccepted: {
+                        if (text.trim().length > 0) {
+                            backend.searchYouTube(text)
+                            browseRoot.forceActiveFocus()
                         }
                     }
+                }
 
+                Button {
+                    id: searchButton
+                    objectName: "searchButton"
+                    text: backend.searching ? qsTr("Searching...") : qsTr("Search")
+                    highlighted: true
+                    enabled: !backend.searching && searchField.text.trim().length > 0
+                    contentItem: Label {
+                        text: searchButton.text
+                        font: searchButton.font
+                        color: theme.accentForeground
+                        horizontalAlignment: Text.AlignHCenter
+                        verticalAlignment: Text.AlignVCenter
+                    }
+                    onClicked: {
+                        backend.searchYouTube(searchField.text)
+                        browseRoot.forceActiveFocus()
+                    }
+                }
+
+                Item { Layout.fillWidth: true }
+
+                Label {
+                    id: statusLabel
+                    objectName: "statusLabel"
+                    text: backend.statusMessage
+                    font.pixelSize: 12
+                    opacity: 0.65
+                    elide: Text.ElideRight
+                    Layout.maximumWidth: 360
+                }
+
+                Rectangle {
+                    radius: Math.min(8, theme.radius > 0 ? theme.radius : 6)
+                    color: theme.colors.selection
+                    implicitHeight: 28
+                    implicitWidth: hwLabelText.implicitWidth + 18
+                    Label {
+                        id: hwLabelText
+                        anchors.centerIn: parent
+                        text: backend.hwLabel
+                        font.pixelSize: 11
+                        font.family: "monospace"
+                        color: theme.accent
+                    }
+                }
+            }
+
+            // ── YouTube-style Category Chips ───────────────────────────────
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: 8
+
+                Repeater {
+                    model: win.categories
+                    delegate: Rectangle {
+                        required property string modelData
+                        readonly property bool active: backend.activeCategory === modelData
+                        implicitHeight: 32
+                        implicitWidth: chipText.implicitWidth + 24
+                        radius: 16
+                        color: active
+                               ? theme.accent
+                               : (chipMouse.containsMouse ? theme.colors.selection : (theme.colors.lighter_background || theme.background))
+                        border.width: active ? 0 : 1
+                        border.color: theme.colors.selection
+
+                        Label {
+                            id: chipText
+                            anchors.centerIn: parent
+                            text: modelData
+                            font.pixelSize: 13
+                            font.weight: active ? Font.DemiBold : Font.Normal
+                            color: active ? theme.accentForeground : theme.foreground
+                        }
+
+                        MouseArea {
+                            id: chipMouse
+                            anchors.fill: parent
+                            hoverEnabled: true
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: backend.loadCategory(modelData)
+                        }
+                    }
+                }
+
+                Item { Layout.fillWidth: true }
+
+                // Quick Netflix pill on right of chip row
+                Rectangle {
+                    implicitHeight: 32
+                    implicitWidth: nfPillRow.implicitWidth + 24
+                    radius: 16
+                    color: nfPillMouse.containsMouse ? "#E50914" : (theme.colors.lighter_background || theme.background)
+                    border.width: 1
+                    border.color: "#E50914"
+
+                    RowLayout {
+                        id: nfPillRow
+                        anchors.centerIn: parent
+                        spacing: 6
+                        Label {
+                            text: "N"
+                            font.pixelSize: 13
+                            font.weight: Font.Black
+                            color: nfPillMouse.containsMouse ? "#FFFFFF" : "#E50914"
+                        }
+                        Label {
+                            text: qsTr("Open Netflix")
+                            font.pixelSize: 12
+                            font.weight: Font.DemiBold
+                            color: nfPillMouse.containsMouse ? "#FFFFFF" : theme.foreground
+                        }
+                    }
                     MouseArea {
-                        id: nfMouse
+                        id: nfPillMouse
                         anchors.fill: parent
                         hoverEnabled: true
                         cursorShape: Qt.PointingHandCursor
@@ -311,294 +524,580 @@ ApplicationWindow {
                 }
             }
 
-            // Search Row
-            RowLayout {
+            // ── Cinematic Hero Spotlight Banner (Netflix / YouTube TV) ─────
+            Rectangle {
+                id: heroBanner
                 Layout.fillWidth: true
-                spacing: 10
+                Layout.preferredHeight: 196
+                radius: theme.radius > 0 ? Math.min(theme.radius + 4, 16) : 12
+                clip: true
+                color: theme.colors.lighter_background || theme.background
+                border.width: 1
+                border.color: theme.colors.selection
 
-                TextField {
-                    id: searchField
-                    objectName: "searchField"
-                    Layout.fillWidth: true
-                    placeholderText: qsTr("Search YouTube...")
-                    Material.roundedScale: theme.radius
-                    onAccepted: {
-                        backend.searchYouTube(text)
-                        browseRoot.forceActiveFocus()
+                // Background artwork from featured video
+                Image {
+                    anchors.fill: parent
+                    source: win.featuredVideo && win.featuredVideo.thumbnail ? win.featuredVideo.thumbnail : ""
+                    fillMode: Image.PreserveAspectCrop
+                    asynchronous: true
+                    smooth: true
+                    visible: status === Image.Ready
+                }
+
+                // Atmospheric left-to-right scrim for crisp readability
+                Rectangle {
+                    anchors.fill: parent
+                    gradient: Gradient {
+                        orientation: Gradient.Horizontal
+                        GradientStop { position: 0.0; color: theme.light ? "#F2F4F8" : "#F50D0D12" }
+                        GradientStop { position: 0.55; color: theme.light ? "#DDF2F4F8" : "#CC0D0D12" }
+                        GradientStop { position: 1.0; color: theme.light ? "#44F2F4F8" : "#330D0D12" }
                     }
                 }
 
-                Button {
-                    id: searchButton
-                    objectName: "searchButton"
-                    text: backend.searching ? qsTr("Searching...") : qsTr("Search")
-                    enabled: !backend.searching && searchField.text.trim().length > 0
-                    highlighted: true
-                    Material.roundedScale: theme.radius
-                    focusPolicy: Qt.NoFocus
-                    onClicked: {
-                        backend.searchYouTube(searchField.text)
-                        browseRoot.forceActiveFocus()
+                RowLayout {
+                    anchors.fill: parent
+                    anchors.margins: 24
+                    spacing: 20
+
+                    ColumnLayout {
+                        Layout.fillWidth: true
+                        Layout.maximumWidth: 640
+                        spacing: 8
+
+                        RowLayout {
+                            spacing: 8
+                            Rectangle {
+                                implicitHeight: 22
+                                implicitWidth: heroBadge.implicitWidth + 14
+                                radius: 4
+                                color: "#FF0000"
+                                Label {
+                                    id: heroBadge
+                                    anchors.centerIn: parent
+                                    text: win.featuredVideo
+                                          ? (backend.activeCategory.length > 0 ? backend.activeCategory.toUpperCase() : "YOUTUBE")
+                                          : "OMARCHY TV"
+                                    font.pixelSize: 10
+                                    font.bold: true
+                                    color: "#FFFFFF"
+                                }
+                            }
+                            Label {
+                                visible: win.featuredVideo !== null
+                                text: {
+                                    if (!win.featuredVideo) return ""
+                                    const parts = []
+                                    if (win.featuredVideo.channel) parts.push(win.featuredVideo.channel)
+                                    if (win.featuredVideo.views) parts.push(win.featuredVideo.views)
+                                    if (win.featuredVideo.duration) parts.push(win.featuredVideo.duration)
+                                    return parts.join("  ·  ")
+                                }
+                                font.pixelSize: 12
+                                opacity: 0.8
+                                elide: Text.ElideRight
+                                Layout.fillWidth: true
+                            }
+                        }
+
+                        Label {
+                            text: win.featuredVideo
+                                  ? win.featuredVideo.title
+                                  : qsTr("Stream YouTube & Netflix on Omarchy")
+                            font.pixelSize: 22
+                            font.weight: Font.Bold
+                            maximumLineCount: 2
+                            wrapMode: Text.WordWrap
+                            elide: Text.ElideRight
+                            Layout.fillWidth: true
+                        }
+
+                        RowLayout {
+                            spacing: 10
+                            Layout.topMargin: 4
+
+                            Button {
+                                id: heroPlayBtn
+                                text: win.featuredVideo ? qsTr("▶  Play Now") : qsTr("▶  Browse Trending")
+                                highlighted: true
+                                contentItem: Label {
+                                    text: heroPlayBtn.text
+                                    font.pixelSize: 13
+                                    font.weight: Font.DemiBold
+                                    color: theme.accentForeground
+                                    horizontalAlignment: Text.AlignHCenter
+                                    verticalAlignment: Text.AlignVCenter
+                                }
+                                onClicked: {
+                                    if (win.featuredVideo)
+                                        backend.playVideo(win.featuredVideo.url, win.featuredVideo.title, win.featuredVideo.channel)
+                                    else
+                                        backend.loadCategory("Trending")
+                                }
+                            }
+
+                            Button {
+                                text: qsTr("Netflix")
+                                flat: false
+                                onClicked: backend.launchNetflix()
+                            }
+                        }
                     }
-                    contentItem: Label {
-                        text: searchButton.text
-                        font: searchButton.font
-                        color: theme.accentForeground
-                        horizontalAlignment: Text.AlignHCenter
-                        verticalAlignment: Text.AlignVCenter
-                    }
+
+                    Item { Layout.fillWidth: true }
                 }
             }
 
-            // Results List
-            Rectangle {
+            // ── 16:9 Thumbnail Card Grid (YouTube / Netflix Grid) ──────────
+            Item {
                 Layout.fillWidth: true
                 Layout.fillHeight: true
-                radius: theme.radius
-                color: theme.colors.dark_background || theme.background
-                border.width: 1
-                border.color: theme.colors.selection
-                clip: true
 
-                Label {
-                    anchors.centerIn: parent
-                    visible: backend.results.length === 0 && !backend.searching
-                    text: qsTr("Search YouTube above to play right inside this window")
-                    opacity: 0.65
-                }
-
-                BusyIndicator {
-                    anchors.centerIn: parent
-                    running: backend.searching
-                    visible: backend.searching
-                }
-
-                ListView {
-                    id: resultsList
+                GridView {
+                    id: resultsGrid
                     objectName: "resultsList"
                     anchors.fill: parent
-                    anchors.margins: 8
-                    spacing: 6
-                    visible: backend.results.length > 0 && !backend.searching
+                    clip: true
                     model: backend.results
+                    cellWidth: Math.floor(width / Math.max(2, Math.floor(width / 290)))
+                    cellHeight: Math.round((cellWidth - 16) * 9 / 16) + 74
 
                     delegate: Item {
+                        id: cardRoot
                         required property var modelData
                         required property int index
-                        width: resultsList.width
-                        height: 58
+                        width: resultsGrid.cellWidth
+                        height: resultsGrid.cellHeight
+
+                        readonly property bool active: index === win.selectedIndex
+                        readonly property bool hovered: cardMouse.containsMouse
 
                         Rectangle {
+                            id: cardBg
                             anchors.fill: parent
-                            radius: Math.min(6, theme.radius)
-                            color: (index === win.selectedIndex || rowMouse.containsMouse)
-                                ? theme.colors.selection
-                                : "transparent"
-                            border.width: index === win.selectedIndex ? 1 : 0
-                            border.color: theme.accent
+                            anchors.margins: 8
+                            radius: theme.radius > 0 ? Math.min(theme.radius + 2, 12) : 10
+                            color: cardRoot.active || cardRoot.hovered
+                                   ? (theme.colors.lighter_background || theme.colors.selection)
+                                   : "transparent"
+                            border.width: cardRoot.active ? 2 : (cardRoot.hovered ? 1 : 0)
+                            border.color: cardRoot.active ? theme.accent : theme.colors.selection
+                            scale: cardRoot.hovered ? 1.02 : 1.0
 
-                            RowLayout {
+                            Behavior on scale { NumberAnimation { duration: 120; easing.type: Easing.OutCubic } }
+
+                            ColumnLayout {
                                 anchors.fill: parent
-                                anchors.leftMargin: 14
-                                anchors.rightMargin: 14
-                                spacing: 12
+                                anchors.margins: 6
+                                spacing: 8
 
-                                ColumnLayout {
+                                // 16:9 Thumbnail box
+                                Rectangle {
                                     Layout.fillWidth: true
-                                    spacing: 2
-                                    Label {
-                                        text: modelData.title
-                                        font.pixelSize: 15
-                                        font.weight: Font.Medium
-                                        elide: Text.ElideRight
-                                        Layout.fillWidth: true
+                                    Layout.preferredHeight: Math.round(width * 9 / 16)
+                                    radius: theme.radius > 0 ? Math.min(theme.radius, 10) : 8
+                                    clip: true
+                                    color: theme.colors.selection
+
+                                    Image {
+                                        id: thumbImg
+                                        anchors.fill: parent
+                                        source: cardRoot.modelData.thumbnail || ""
+                                        fillMode: Image.PreserveAspectCrop
+                                        asynchronous: true
+                                        smooth: true
                                     }
+
+                                    // Fallback play glyph if image hasn't loaded
                                     Label {
-                                        text: modelData.channel
-                                        font.pixelSize: 12
-                                        opacity: 0.7
-                                        elide: Text.ElideRight
-                                        Layout.fillWidth: true
+                                        anchors.centerIn: parent
+                                        visible: thumbImg.status !== Image.Ready
+                                        text: "▶"
+                                        font.pixelSize: 24
+                                        opacity: 0.35
+                                    }
+
+                                    // Hover play scrim
+                                    Rectangle {
+                                        anchors.fill: parent
+                                        color: "#55000000"
+                                        opacity: cardRoot.hovered || cardRoot.active ? 1 : 0
+                                        Behavior on opacity { NumberAnimation { duration: 120 } }
+
+                                        Rectangle {
+                                            anchors.centerIn: parent
+                                            width: 44
+                                            height: 44
+                                            radius: 22
+                                            color: "#CC000000"
+                                            border.width: 1
+                                            border.color: "#88FFFFFF"
+                                            Label {
+                                                anchors.centerIn: parent
+                                                text: "▶"
+                                                font.pixelSize: 16
+                                                color: "#FFFFFF"
+                                            }
+                                        }
+                                    }
+
+                                    // YouTube duration badge (bottom-right)
+                                    Rectangle {
+                                        anchors.right: parent.right
+                                        anchors.bottom: parent.bottom
+                                        anchors.margins: 7
+                                        radius: 4
+                                        implicitHeight: 20
+                                        implicitWidth: durText.implicitWidth + 10
+                                        color: cardRoot.modelData.duration === "LIVE" ? "#CCFF0000" : "#D9000000"
+
+                                        Label {
+                                            id: durText
+                                            anchors.centerIn: parent
+                                            text: cardRoot.modelData.duration || ""
+                                            font.pixelSize: 11
+                                            font.bold: true
+                                            font.family: "monospace"
+                                            color: "#FFFFFF"
+                                        }
                                     }
                                 }
 
-                                Rectangle {
-                                    implicitWidth: durLbl.implicitWidth + 14
-                                    implicitHeight: 24
-                                    radius: Math.min(4, theme.radius)
-                                    color: theme.colors.lighter_background || theme.background
-                                    Label {
-                                        id: durLbl
-                                        anchors.centerIn: parent
-                                        text: modelData.duration
-                                        font.pixelSize: 12
-                                        font.family: "monospace"
-                                        color: theme.colors.cyan || theme.accent
+                                // Card metadata row (channel avatar + 2-line title + channel/views)
+                                RowLayout {
+                                    Layout.fillWidth: true
+                                    Layout.leftMargin: 2
+                                    Layout.rightMargin: 2
+                                    spacing: 10
+
+                                    Rectangle {
+                                        Layout.preferredWidth: 32
+                                        Layout.preferredHeight: 32
+                                        Layout.alignment: Qt.AlignTop
+                                        radius: 16
+                                        color: theme.colors.selection
+                                        Label {
+                                            anchors.centerIn: parent
+                                            text: (cardRoot.modelData.channel && cardRoot.modelData.channel.length > 0)
+                                                  ? cardRoot.modelData.channel.charAt(0).toUpperCase()
+                                                  : "Y"
+                                            font.pixelSize: 13
+                                            font.bold: true
+                                            color: theme.accent
+                                        }
+                                    }
+
+                                    ColumnLayout {
+                                        Layout.fillWidth: true
+                                        spacing: 2
+
+                                        Label {
+                                            text: cardRoot.modelData.title || ""
+                                            font.pixelSize: 13
+                                            font.weight: Font.DemiBold
+                                            maximumLineCount: 2
+                                            wrapMode: Text.WordWrap
+                                            elide: Text.ElideRight
+                                            Layout.fillWidth: true
+                                        }
+
+                                        Label {
+                                            text: {
+                                                const ch = cardRoot.modelData.channel || ""
+                                                const vw = cardRoot.modelData.views || ""
+                                                return (ch && vw) ? (ch + " · " + vw) : (ch || vw)
+                                            }
+                                            font.pixelSize: 11
+                                            opacity: 0.65
+                                            elide: Text.ElideRight
+                                            Layout.fillWidth: true
+                                        }
                                     }
                                 }
                             }
 
                             MouseArea {
-                                id: rowMouse
+                                id: cardMouse
                                 anchors.fill: parent
                                 hoverEnabled: true
                                 cursorShape: Qt.PointingHandCursor
+                                onEntered: win.selectedIndex = cardRoot.index
                                 onClicked: {
-                                    win.selectedIndex = index
-                                    backend.playVideo(modelData.url, modelData.title, modelData.channel)
+                                    win.selectedIndex = cardRoot.index
+                                    backend.playVideo(cardRoot.modelData.url, cardRoot.modelData.title, cardRoot.modelData.channel)
                                 }
                             }
                         }
                     }
                 }
-            }
-        }
 
-        // ── Embedded In-Window Video Player View ───────────────────────────
-        Item {
-            id: playerContainer
-            anchors.fill: parent
-            visible: backend.playing
-
-            Rectangle {
-                anchors.fill: parent
-                color: "#000000"
-            }
-
-            Loader {
-                id: playerLoader
-                anchors.fill: parent
-                active: backend.playing
-                sourceComponent: Component {
-                    MpvItem {
-                        id: mpv
-                        Component.onCompleted: {
-                            if (backend.currentUrl.length > 0)
-                                mpv.loadUrl(backend.currentUrl)
-                        }
-                        Connections {
-                            target: backend
-                            function onCurrentVideoChanged() {
-                                if (backend.playing && backend.currentUrl.length > 0)
-                                    mpv.loadUrl(backend.currentUrl)
-                            }
-                        }
-                        onPlaybackEnded: backend.stopPlayback()
-                    }
-                }
-            }
-
-            // Buffering overlay while yt-dlp resolves & mpv buffers
-            ColumnLayout {
-                anchors.centerIn: parent
-                spacing: 12
-                visible: playerLoader.item ? playerLoader.item.buffering : true
-
-                BusyIndicator {
-                    Layout.alignment: Qt.AlignHCenter
-                    running: parent.visible
-                }
-                Label {
-                    Layout.alignment: Qt.AlignHCenter
-                    text: qsTr("Loading stream...")
-                    color: "#ffffff"
-                    font.pixelSize: 14
-                }
-            }
-
-            // Top bar overlay
-            Rectangle {
-                anchors.top: parent.top
-                anchors.left: parent.left
-                anchors.right: parent.right
-                height: 54
-                color: Qt.rgba(0, 0, 0, 0.65)
-
-                RowLayout {
-                    anchors.fill: parent
-                    anchors.leftMargin: 14
-                    anchors.rightMargin: 14
+                // Empty / Loading State
+                ColumnLayout {
+                    anchors.centerIn: parent
                     spacing: 12
+                    visible: backend.results.length === 0
 
-                    Button {
-                        text: qsTr("Back")
-                        flat: true
-                        Material.roundedScale: theme.radius
-                        focusPolicy: Qt.NoFocus
-                        onClicked: {
-                            if (playerLoader.item) playerLoader.item.stop()
-                            backend.stopPlayback()
-                        }
+                    BusyIndicator {
+                        Layout.alignment: Qt.AlignHCenter
+                        running: backend.searching
+                        visible: backend.searching
                     }
 
                     Label {
-                        Layout.fillWidth: true
-                        text: backend.currentTitle
-                        color: "#ffffff"
-                        font.pixelSize: 15
-                        font.weight: Font.Medium
-                        elide: Text.ElideRight
-                    }
-
-                    Button {
-                        text: win.visibility === Window.FullScreen ? qsTr("Window") : qsTr("Fullscreen")
-                        flat: true
-                        Material.roundedScale: theme.radius
-                        focusPolicy: Qt.NoFocus
-                        onClicked: win.toggleFullscreen()
-                    }
-                }
-            }
-
-            // Bottom playback controls overlay
-            Rectangle {
-                anchors.bottom: parent.bottom
-                anchors.left: parent.left
-                anchors.right: parent.right
-                height: 64
-                color: Qt.rgba(0, 0, 0, 0.7)
-
-                RowLayout {
-                    anchors.fill: parent
-                    anchors.leftMargin: 16
-                    anchors.rightMargin: 16
-                    spacing: 12
-
-                    Button {
-                        text: (playerLoader.item && playerLoader.item.paused) ? qsTr("Play") : qsTr("Pause")
-                        flat: true
-                        Material.roundedScale: theme.radius
-                        focusPolicy: Qt.NoFocus
-                        onClicked: if (playerLoader.item) playerLoader.item.togglePause()
-                    }
-
-                    Label {
-                        text: backend.formatTime(playerLoader.item ? playerLoader.item.position : 0)
-                        color: "#ffffff"
-                        font.family: "monospace"
-                        font.pixelSize: 12
-                    }
-
-                    Slider {
-                        id: seekSlider
-                        Layout.fillWidth: true
-                        from: 0
-                        to: Math.max(1, playerLoader.item ? playerLoader.item.duration : 1)
-                        value: pressed ? value : (playerLoader.item ? playerLoader.item.position : 0)
-                        onMoved: if (playerLoader.item) playerLoader.item.seekAbsolute(value)
-                    }
-
-                    Label {
-                        text: backend.formatTime(playerLoader.item ? playerLoader.item.duration : 0)
-                        color: "#ffffff"
-                        font.family: "monospace"
-                        font.pixelSize: 12
+                        Layout.alignment: Qt.AlignHCenter
+                        text: backend.searching
+                              ? qsTr("Loading videos...")
+                              : qsTr("Search YouTube above or pick a category to watch inside this window")
+                        font.pixelSize: 14
+                        opacity: 0.6
                     }
                 }
             }
         }
     }
 
+    // ─── Embedded In-Window Cinema Player (libmpv OpenGL FBO) ──────────────
+    Rectangle {
+        id: playerRoot
+        anchors.fill: parent
+        color: "#000000"
+        visible: backend.playing
+
+        Loader {
+            id: playerLoader
+            anchors.fill: parent
+            active: backend.playing
+            sourceComponent: Component {
+                MpvItem {
+                    id: mpv
+                    anchors.fill: parent
+                    Component.onCompleted: {
+                        if (backend.currentUrl.length > 0)
+                            mpv.loadUrl(backend.currentUrl)
+                    }
+                    Connections {
+                        target: backend
+                        function onCurrentVideoChanged() {
+                            if (backend.playing && backend.currentUrl.length > 0)
+                                mpv.loadUrl(backend.currentUrl)
+                        }
+                    }
+                }
+            }
+        }
+
+        // Video stage interaction: move to wake OSD, click to play/pause, double-click for fullscreen
+        MouseArea {
+            anchors.fill: parent
+            hoverEnabled: true
+            onPositionChanged: win.wakeOsd()
+            onClicked: {
+                if (playerLoader.item) playerLoader.item.togglePause()
+                win.wakeOsd()
+            }
+            onDoubleClicked: {
+                win.toggleFullscreen()
+                win.wakeOsd()
+            }
+        }
+
+        // Center buffering / paused badge
+        Rectangle {
+            anchors.centerIn: parent
+            visible: playerLoader.item ? (playerLoader.item.buffering || playerLoader.item.paused) : true
+            radius: 16
+            color: "#CC000000"
+            implicitWidth: centerRow.implicitWidth + 32
+            implicitHeight: 56
+
+            RowLayout {
+                id: centerRow
+                anchors.centerIn: parent
+                spacing: 12
+
+                BusyIndicator {
+                    running: playerLoader.item ? playerLoader.item.buffering : true
+                    visible: playerLoader.item ? playerLoader.item.buffering : true
+                    implicitWidth: 28
+                    implicitHeight: 28
+                }
+                Label {
+                    text: (playerLoader.item && playerLoader.item.buffering)
+                          ? qsTr("Buffering video...")
+                          : qsTr("Paused")
+                    color: "#FFFFFF"
+                    font.pixelSize: 15
+                    font.weight: Font.DemiBold
+                }
+            }
+        }
+
+        // Top cinema gradient OSD
+        Rectangle {
+            anchors.top: parent.top
+            anchors.left: parent.left
+            anchors.right: parent.right
+            height: 88
+            opacity: win.osdVisible || (playerLoader.item && (playerLoader.item.paused || playerLoader.item.buffering)) ? 1.0 : 0.0
+            visible: opacity > 0.01
+            Behavior on opacity { NumberAnimation { duration: 200 } }
+
+            gradient: Gradient {
+                GradientStop { position: 0.0; color: "#E6000000" }
+                GradientStop { position: 1.0; color: "#00000000" }
+            }
+
+            RowLayout {
+                anchors.fill: parent
+                anchors.leftMargin: 20
+                anchors.rightMargin: 20
+                anchors.topMargin: 12
+                anchors.bottomMargin: 20
+                spacing: 14
+
+                Button {
+                    text: qsTr("← Back")
+                    flat: true
+                    onClicked: {
+                        if (playerLoader.item) playerLoader.item.stop()
+                        backend.stopPlayback()
+                    }
+                }
+
+                ColumnLayout {
+                    Layout.fillWidth: true
+                    spacing: 2
+                    Label {
+                        text: backend.currentTitle
+                        font.pixelSize: 16
+                        font.weight: Font.Bold
+                        color: "#FFFFFF"
+                        elide: Text.ElideRight
+                        Layout.fillWidth: true
+                    }
+                    Label {
+                        text: backend.currentChannel
+                        font.pixelSize: 12
+                        color: "#CCCCCC"
+                        visible: text.length > 0
+                        elide: Text.ElideRight
+                        Layout.fillWidth: true
+                    }
+                }
+
+                Button {
+                    text: win.visibility === Window.FullScreen ? qsTr("Windowed") : qsTr("Fullscreen")
+                    flat: true
+                    onClicked: {
+                        win.toggleFullscreen()
+                        win.wakeOsd()
+                    }
+                }
+            }
+        }
+
+        // Bottom cinema gradient OSD (YouTube / Netflix playback bar)
+        Rectangle {
+            anchors.bottom: parent.bottom
+            anchors.left: parent.left
+            anchors.right: parent.right
+            height: 108
+            opacity: win.osdVisible || (playerLoader.item && (playerLoader.item.paused || playerLoader.item.buffering)) ? 1.0 : 0.0
+            visible: opacity > 0.01
+            Behavior on opacity { NumberAnimation { duration: 200 } }
+
+            gradient: Gradient {
+                GradientStop { position: 0.0; color: "#00000000" }
+                GradientStop { position: 1.0; color: "#EE000000" }
+            }
+
+            ColumnLayout {
+                anchors.fill: parent
+                anchors.leftMargin: 22
+                anchors.rightMargin: 22
+                anchors.topMargin: 14
+                anchors.bottomMargin: 14
+                spacing: 6
+
+                // Full-width scrub bar
+                Slider {
+                    Layout.fillWidth: true
+                    from: 0
+                    to: Math.max(1, playerLoader.item ? playerLoader.item.duration : 1)
+                    value: pressed ? value : (playerLoader.item ? playerLoader.item.position : 0)
+                    onMoved: {
+                        if (playerLoader.item) playerLoader.item.seekAbsolute(value)
+                        win.wakeOsd()
+                    }
+                }
+
+                // Controls row
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: 10
+
+                    Button {
+                        text: (playerLoader.item && playerLoader.item.paused) ? qsTr("▶ Play") : qsTr("⏸ Pause")
+                        flat: true
+                        onClicked: {
+                            if (playerLoader.item) playerLoader.item.togglePause()
+                            win.wakeOsd()
+                        }
+                    }
+
+                    Button {
+                        text: "-10s"
+                        flat: true
+                        onClicked: {
+                            if (playerLoader.item) playerLoader.item.seekRelative(-10)
+                            win.wakeOsd()
+                        }
+                    }
+
+                    Button {
+                        text: "+10s"
+                        flat: true
+                        onClicked: {
+                            if (playerLoader.item) playerLoader.item.seekRelative(10)
+                            win.wakeOsd()
+                        }
+                    }
+
+                    Label {
+                        text: backend.formatTime(playerLoader.item ? playerLoader.item.position : 0)
+                              + " / "
+                              + backend.formatTime(playerLoader.item ? playerLoader.item.duration : 0)
+                        color: "#FFFFFF"
+                        font.family: "monospace"
+                        font.pixelSize: 12
+                    }
+
+                    Item { Layout.fillWidth: true }
+
+                    Button {
+                        text: win.muted ? qsTr("Muted") : qsTr("Vol")
+                        flat: true
+                        onClicked: win.toggleMute()
+                    }
+
+                    Slider {
+                        Layout.preferredWidth: 100
+                        from: 0
+                        to: 100
+                        value: playerLoader.item ? playerLoader.item.volume : 100
+                        onMoved: {
+                            win.muted = (value <= 0)
+                            if (playerLoader.item) playerLoader.item.setVolume(value)
+                            win.wakeOsd()
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // ─── Keyboard Shortcuts Overlay ────────────────────────────────────────
     Popup {
         id: help
         objectName: "help"
@@ -619,25 +1118,28 @@ ApplicationWindow {
 
             Repeater {
                 model: [
-                    { keys: "/", action: qsTr("Search YouTube") },
-                    { keys: "Space", action: qsTr("Play or pause video") },
-                    { keys: "← / →", action: qsTr("Seek backward or forward 10 s") },
-                    { keys: "F", action: qsTr("Toggle fullscreen") },
-                    { keys: "Esc", action: qsTr("Stop video or clear search") },
-                    { keys: "?", action: qsTr("Show or hide the shortcuts") },
-                    { keys: "Q", action: qsTr("Quit") }
+                    ["/", qsTr("Search YouTube")],
+                    ["← / → / ↑ / ↓", qsTr("Browse grid or seek 10 s")],
+                    ["Enter", qsTr("Play selected video")],
+                    ["Space", qsTr("Play or pause video")],
+                    ["M", qsTr("Mute or unmute audio")],
+                    ["F", qsTr("Toggle fullscreen")],
+                    ["Esc", qsTr("Stop video or clear search")],
+                    ["?", qsTr("Show or hide the shortcuts")],
+                    ["Q", qsTr("Quit")],
                 ]
                 delegate: RowLayout {
                     required property var modelData
                     spacing: 24
-
                     Label {
-                        Layout.preferredWidth: 72
-                        text: modelData.keys
-                        color: theme.accent
+                        text: modelData[0]
                         font.bold: true
+                        color: theme.accent
+                        Layout.preferredWidth: 110
                     }
-                    Label { text: modelData.action }
+                    Label {
+                        text: modelData[1]
+                    }
                 }
             }
         }

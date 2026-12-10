@@ -28,6 +28,18 @@ int readTotalRamMb() {
     return 0;
 }
 
+QString formatViews(double views) {
+    if (views <= 0.0)
+        return {};
+    if (views >= 1e9)
+        return QString("%1B views").arg(views / 1e9, 0, 'f', 1);
+    if (views >= 1e6)
+        return QString("%1M views").arg(views / 1e6, 0, 'f', 1);
+    if (views >= 1e3)
+        return QString("%1K views").arg(views / 1e3, 0, 'f', 0);
+    return QString("%1 views").arg(static_cast<long long>(views));
+}
+
 QString formatDurationSec(double sec, const QString &zeroLabel = QStringLiteral("0:00")) {
     if (sec <= 0.0)
         return zeroLabel;
@@ -128,8 +140,32 @@ void Backend::searchYouTube(const QString &query) {
         "--flat-playlist",
         "--dump-single-json",
         "--no-warnings",
-        QString("ytsearch10:%1").arg(trimmed),
+        QString("ytsearch12:%1").arg(trimmed),
     });
+}
+
+void Backend::loadCategory(const QString &category) {
+    const QString cat = category.trimmed();
+    if (cat.isEmpty())
+        return;
+    if (m_activeCategory != cat) {
+        m_activeCategory = cat;
+        emit activeCategoryChanged();
+    }
+    QString query = cat;
+    if (cat == "Trending")
+        query = "trending videos this week";
+    else if (cat == "Tech")
+        query = "linux hardware tech review 4k";
+    else if (cat == "Music")
+        query = "official music video 2025";
+    else if (cat == "Gaming")
+        query = "gaming trailers gameplay 4k";
+    else if (cat == "News")
+        query = "world news live highlights";
+    else if (cat == "Science")
+        query = "space science documentary 4k";
+    searchYouTube(query);
 }
 
 bool Backend::parseSearchJson(const QByteArray &json, const QString &query) {
@@ -161,11 +197,17 @@ bool Backend::parseSearchJson(const QByteArray &json, const QString &query) {
         if (duration.isEmpty())
             duration = formatDurationSec(obj.value("duration").toDouble(), QStringLiteral("LIVE"));
 
+        QString thumbnail = obj.value("thumbnail").toString();
+        if (thumbnail.isEmpty() && !id.isEmpty())
+            thumbnail = QString("https://i.ytimg.com/vi/%1/hqdefault.jpg").arg(id);
+
         QVariantMap item;
         item.insert("id", id);
         item.insert("title", obj.value("title").toString(tr("Untitled")));
         item.insert("channel", channel);
         item.insert("duration", duration);
+        item.insert("views", formatViews(obj.value("view_count").toDouble()));
+        item.insert("thumbnail", thumbnail);
         item.insert("url", url);
         list.append(item);
     }

@@ -177,8 +177,8 @@ private slots:
         Backend backend;
         const QByteArray sample =
             "{\"entries\":["
-            "{\"id\":\"dQw4w9WgXcQ\",\"title\":\"Test Video One\",\"channel\":\"Channel A\",\"duration_string\":\"3:32\",\"url\":\"https://www.youtube.com/watch?v=dQw4w9WgXcQ\"},"
-            "{\"id\":\"abc12345678\",\"title\":\"Test Video Two\",\"uploader\":\"Uploader B\",\"duration\":125}"
+            "{\"id\":\"dQw4w9WgXcQ\",\"title\":\"Test Video One\",\"channel\":\"Channel A\",\"duration_string\":\"3:32\",\"view_count\":1250000,\"url\":\"https://www.youtube.com/watch?v=dQw4w9WgXcQ\"},"
+            "{\"id\":\"abc12345678\",\"title\":\"Test Video Two\",\"uploader\":\"Uploader B\",\"duration\":125,\"view_count\":42000}"
             "]}";
         QVERIFY(backend.parseSearchJson(sample, "test"));
         QCOMPARE(backend.results().size(), 2);
@@ -187,11 +187,14 @@ private slots:
         QCOMPARE(first.value("title").toString(), QString("Test Video One"));
         QCOMPARE(first.value("channel").toString(), QString("Channel A"));
         QCOMPARE(first.value("duration").toString(), QString("3:32"));
+        QCOMPARE(first.value("views").toString(), QString("1.3M views"));
+        QCOMPARE(first.value("thumbnail").toString(), QString("https://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg"));
         QCOMPARE(first.value("url").toString(), QString("https://www.youtube.com/watch?v=dQw4w9WgXcQ"));
 
         const QVariantMap second = backend.results().at(1).toMap();
         QCOMPARE(second.value("channel").toString(), QString("Uploader B"));
         QCOMPARE(second.value("duration").toString(), QString("2:05"));
+        QCOMPARE(second.value("views").toString(), QString("42K views"));
         QCOMPARE(second.value("url").toString(), QString("https://www.youtube.com/watch?v=abc12345678"));
 
         QVERIFY(!backend.parseSearchJson("not json", "bad"));
@@ -447,7 +450,7 @@ private slots:
         QVERIFY(resultsList);
         QCOMPARE(resultsList->property("count").toInt(), 0);
         QVERIFY(backend.parseSearchJson(
-            R"({"entries":[{"id":"dQw4w9WgXcQ","title":"Sample Clip","channel":"Demo","duration_string":"1:23"}]})",
+            R"({"entries":[{"id":"dQw4w9WgXcQ","title":"Sample Clip","channel":"Demo","duration_string":"1:23","thumbnail":"qrc:/omarchy-streaming.svg"}]})",
             "demo"));
         QTRY_COMPARE(resultsList->property("count").toInt(), 1);
 
