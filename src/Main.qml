@@ -819,24 +819,16 @@ ApplicationWindow {
             }
         }
 
-        // ── Expanding Netflix / YouTube TV Sidebar Rail (glides over edge) ──
+        // ── Static Left TV / Touch Navigation Rail ─────────────────────────
         Rectangle {
             id: navRail
             z: 20
             anchors.top: parent.top
             anchors.bottom: parent.bottom
             anchors.left: parent.left
-            readonly property bool expanded: railHover.hovered
-            width: expanded ? 200 : 72
+            width: 72
             visible: !(backend.activeWebUrl.length > 0 && win.visibility === Window.FullScreen)
             color: theme.colors.lighter_background || theme.background
-            clip: true
-
-            Behavior on width { NumberAnimation { duration: 160; easing.type: Easing.OutCubic } }
-
-            HoverHandler {
-                id: railHover
-            }
 
             // Subtle right divider
             Rectangle {
@@ -852,38 +844,23 @@ ApplicationWindow {
                 anchors.fill: parent
                 anchors.topMargin: 16
                 anchors.bottomMargin: 16
-                anchors.leftMargin: 12
-                anchors.rightMargin: 12
-                spacing: 6
+                spacing: 8
 
                 // Search button
                 Rectangle {
-                    Layout.fillWidth: true
+                    Layout.alignment: Qt.AlignHCenter
+                    Layout.preferredWidth: 48
                     Layout.preferredHeight: 44
                     radius: Math.min(12, theme.radius > 0 ? theme.radius : 10)
                     color: navSearchMouse.containsMouse || searchField.activeFocus ? theme.colors.selection : "transparent"
+                    ToolTip.visible: navSearchMouse.containsMouse
+                    ToolTip.text: qsTr("Search")
 
-                    RowLayout {
-                        anchors.fill: parent
-                        anchors.leftMargin: 12
-                        anchors.rightMargin: 12
-                        spacing: 14
-                        Label {
-                            text: "⌕"
-                            font.pixelSize: 22
-                            color: searchField.activeFocus ? theme.accent : theme.foreground
-                            Layout.preferredWidth: 28
-                            horizontalAlignment: Text.AlignHCenter
-                        }
-                        Label {
-                            text: qsTr("Search")
-                            font.pixelSize: 13
-                            font.weight: Font.Medium
-                            opacity: navRail.expanded ? 1.0 : 0.0
-                            Behavior on opacity { NumberAnimation { duration: 120 } }
-                            Layout.fillWidth: true
-                            elide: Text.ElideRight
-                        }
+                    Label {
+                        anchors.centerIn: parent
+                        text: "⌕"
+                        font.pixelSize: 22
+                        color: searchField.activeFocus ? theme.accent : theme.foreground
                     }
 
                     MouseArea {
@@ -900,9 +877,8 @@ ApplicationWindow {
                 }
 
                 Rectangle {
-                    Layout.fillWidth: true
-                    Layout.leftMargin: 6
-                    Layout.rightMargin: 6
+                    Layout.alignment: Qt.AlignHCenter
+                    Layout.preferredWidth: 32
                     Layout.preferredHeight: 1
                     color: theme.colors.selection
                     opacity: 0.7
@@ -915,15 +891,18 @@ ApplicationWindow {
                         id: svcBtn
                         required property var modelData
                         readonly property bool active: backend.activeServiceId === modelData.id
-                        Layout.fillWidth: true
+                        Layout.alignment: Qt.AlignHCenter
+                        Layout.preferredWidth: 50
                         Layout.preferredHeight: 46
                         radius: Math.min(12, theme.radius > 0 ? theme.radius : 10)
                         color: active || svcMouse.containsMouse ? theme.colors.selection : "transparent"
+                        ToolTip.visible: svcMouse.containsMouse
+                        ToolTip.text: modelData.name
 
                         Rectangle {
                             visible: svcBtn.active
                             anchors.left: parent.left
-                            anchors.leftMargin: -12
+                            anchors.leftMargin: -11
                             anchors.verticalCenter: parent.verticalCenter
                             width: 4
                             height: 24
@@ -931,32 +910,16 @@ ApplicationWindow {
                             color: svcBtn.modelData.color
                         }
 
-                        RowLayout {
-                            anchors.fill: parent
-                            anchors.leftMargin: 4
-                            anchors.rightMargin: 10
-                            spacing: 12
-
-                            Image {
-                                Layout.preferredWidth: 40
-                                Layout.preferredHeight: 22
-                                source: svcBtn.modelData.icon
-                                sourceSize.width: 128
-                                sourceSize.height: 72
-                                fillMode: Image.PreserveAspectFit
-                                smooth: true
-                                opacity: svcBtn.active || svcMouse.containsMouse ? 1.0 : 0.88
-                            }
-
-                            Label {
-                                text: svcBtn.modelData.name
-                                font.pixelSize: 13
-                                font.weight: svcBtn.active ? Font.DemiBold : Font.Normal
-                                opacity: navRail.expanded ? 1.0 : 0.0
-                                Behavior on opacity { NumberAnimation { duration: 120 } }
-                                Layout.fillWidth: true
-                                elide: Text.ElideRight
-                            }
+                        Image {
+                            anchors.centerIn: parent
+                            width: 40
+                            height: 22
+                            source: svcBtn.modelData.icon
+                            sourceSize.width: 128
+                            sourceSize.height: 72
+                            fillMode: Image.PreserveAspectFit
+                            smooth: true
+                            opacity: svcBtn.active || svcMouse.containsMouse ? 1.0 : 0.88
                         }
 
                         MouseArea {
@@ -979,32 +942,20 @@ ApplicationWindow {
 
                 // Shortcuts (?) button
                 Rectangle {
-                    Layout.fillWidth: true
-                    Layout.preferredHeight: 42
+                    Layout.alignment: Qt.AlignHCenter
+                    Layout.preferredWidth: 44
+                    Layout.preferredHeight: 44
                     radius: Math.min(10, theme.radius > 0 ? theme.radius : 8)
                     color: navHelpMouse.containsMouse ? theme.colors.selection : "transparent"
+                    ToolTip.visible: navHelpMouse.containsMouse
+                    ToolTip.text: qsTr("Shortcuts")
 
-                    RowLayout {
-                        anchors.fill: parent
-                        anchors.leftMargin: 12
-                        anchors.rightMargin: 12
-                        spacing: 14
-                        Label {
-                            text: "?"
-                            font.pixelSize: 16
-                            font.bold: true
-                            opacity: 0.75
-                            Layout.preferredWidth: 28
-                            horizontalAlignment: Text.AlignHCenter
-                        }
-                        Label {
-                            text: qsTr("Shortcuts")
-                            font.pixelSize: 13
-                            opacity: navRail.expanded ? 0.85 : 0.0
-                            Behavior on opacity { NumberAnimation { duration: 120 } }
-                            Layout.fillWidth: true
-                            elide: Text.ElideRight
-                        }
+                    Label {
+                        anchors.centerIn: parent
+                        text: "?"
+                        font.pixelSize: 16
+                        font.bold: true
+                        opacity: 0.75
                     }
 
                     MouseArea {
