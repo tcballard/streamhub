@@ -201,16 +201,27 @@ private slots:
     }
 
     void playAndStopPlaybackUpdateState() {
-        Backend backend;
+        QTemporaryDir dir;
+        const QString histPath = dir.filePath("history.json");
+        Backend backend(nullptr, histPath);
         QVERIFY(!backend.playing());
         backend.playVideo("https://www.youtube.com/watch?v=dQw4w9WgXcQ", "Test Video", "Test Channel");
         QVERIFY(backend.playing());
         QCOMPARE(backend.currentTitle(), QString("Test Video"));
         QCOMPARE(backend.currentChannel(), QString("Test Channel"));
 
+        backend.recordProgress(45.0, 180.0);
+        QCOMPARE(backend.history().size(), 1);
+        QCOMPARE(backend.history().first().toMap().value("progress").toDouble(), 0.25);
+
         backend.stopPlayback();
         QVERIFY(!backend.playing());
         QVERIFY(backend.currentUrl().isEmpty());
+
+        // Reloading from disk restores Continue Watching history.
+        Backend reloaded(nullptr, histPath);
+        QCOMPARE(reloaded.history().size(), 1);
+        QCOMPARE(reloaded.history().first().toMap().value("position").toDouble(), 45.0);
     }
 
     void formatTimeHandlesSecondsAndHours() {
@@ -428,7 +439,7 @@ private slots:
         Translator translator(dir.path() + "/language");
         QCoreApplication::installTranslator(&translator);
         Theme theme(dir.path());
-        Backend backend;
+        Backend backend(nullptr, dir.filePath("history.json"));
 
         QQmlApplicationEngine engine;
         QStringList warnings;

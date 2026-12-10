@@ -54,7 +54,12 @@ QString formatDurationSec(double sec, const QString &zeroLabel = QStringLiteral(
 
 } // namespace
 
-Backend::Backend(QObject *parent) : QObject(parent) {
+Backend::Backend(QObject *parent, const QString &historyPath)
+    : QObject(parent),
+      m_historyPath(historyPath.isEmpty()
+                        ? QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation)
+                              + "/omarchy-streaming/history.json"
+                        : historyPath) {
     const QString arch = QSysInfo::currentCpuArchitecture();
     const int ram = readTotalRamMb();
     const bool lowRam = (ram > 0 && ram <= 2500);
@@ -87,6 +92,7 @@ Backend::Backend(QObject *parent) : QObject(parent) {
 
     m_siriRemoteConnected = detectSiriRemote();
     m_statusMessage = tr("Press / to search YouTube or pick an app below");
+    loadHistory();
 }
 
 Backend::~Backend() {
@@ -247,18 +253,94 @@ bool Backend::parseSearchJson(const QByteArray &json, const QString &query) {
     return true;
 }
 
-void Backend::playVideo(const QString &url, const QString &title, const QString &channel) {
+void Backend::loadHistory() {
+    QFile f(m_historyPath);
+    if (!f.open(QIODevice::ReadOnly))
+        return;
+    const QJsonDocument doc = QJsonDocument::fromJson(f.readAll());
+    if (!doc.isArray())
+        return;
+    QVariantList loaded;
+    for (const QJsonValue &v : doc.array()) {
+        if (v.isObject())
+            loaded.append(v.toObject().toVariantMap());
+    }
+    m_history = loaded;
+    emit historyChanged();
+}
+
+void Backend::saveHistory() const {
+    if (m_historyPath.isEmpty())
+        return;
+    QDir().mkpath(QFileInfo(m_historyPath).absolutePath());
+    QJsonArray arr;
+    for (const QVariant &v : m_history)
+        arr.append(QJsonObject::fromVariantMap(v.toMap()));
+    QFile f(m_historyPath);
+    if (f.open(QIODevice::WriteOnly | QIODevice::Truncate))
+        f.write(QJsonDocument(arr).toJson(QJsonDocument::Compact));
+}
+
+void Backend::playVideo(const QString &url, const QString &title,
+                        const QString &channel, const QString &thumbnail,
+                        double resumeAt) {
     if (url.isEmpty())
         return;
     m_currentUrl = url;
     m_currentTitle = title;
     m_currentChannel = channel;
+    m_currentThumbnail = thumbnail;
+    m_currentResumePosition = resumeAt > 3.0 ? resumeAt : 0.0;
+
+    // Move or insert at the front of Continue Watching history.
+    QVariantMap entry;
+    entry.insert("url", url);
+    entry.insert("title", title);
+    entry.insert("channel", channel);
+    entry.insert("thumbnail", thumbnail);
+    entry.insert("position", m_currentResumePosition);
+    entry.insert("duration", 0.0);
+    entry.insert("progress", 0.0);
+    for (int i = 0; i < m_history.size(); ++i) {
+        const QVariantMap existing = m_history.at(i).toMap();
+        if (existing.value("url").toString() == url) {
+            if (m_currentResumePosition <= 0.0)
+                entry.insert("position", existing.value("position").toDouble());
+            entry.insert("duration", existing.value("duration").toDouble());
+            entry.insert("progress", existing.value("progress").toDouble());
+            if (thumbnail.isEmpty())
+                entry.insert("thumbnail", existing.value("thumbnail").toString());
+            m_history.removeAt(i);
+            break;
+        }
+    }
+    m_history.prepend(entry);
+    while (m_history.size() > 12)
+        m_history.removeLast();
+    emit historyChanged();
+    saveHistory();
+
     emit currentVideoChanged();
     if (!m_playing) {
         m_playing = true;
         emit playingChanged();
     }
     setStatus(tr("Playing: %1").arg(title));
+}
+
+void Backend::recordProgress(double position, double duration) {
+    if (m_currentUrl.isEmpty() || duration <= 1.0 || m_history.isEmpty())
+        return;
+    QVariantMap top = m_history.first().toMap();
+    if (top.value("url").toString() != m_currentUrl)
+        return;
+    const double clamped = qBound(0.0, position, duration);
+    top.insert("position", clamped);
+    top.insert("duration", duration);
+    top.insert("progress", qBound(0.0, clamped / duration, 1.0));
+    m_history[0] = top;
+    emit historyChanged();
+    saveHistory();
 }
 
 void Backend::stopPlayback() {
@@ -268,6 +350,8 @@ void Backend::stopPlayback() {
     m_currentUrl.clear();
     m_currentTitle.clear();
     m_currentChannel.clear();
+    m_currentThumbnail.clear();
+    m_currentResumePosition = 0.0;
     emit currentVideoChanged();
     emit playingChanged();
     setStatus(tr("Press / to search YouTube or pick an app below"));

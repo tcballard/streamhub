@@ -8,6 +8,7 @@
 class Backend : public QObject {
     Q_OBJECT
     Q_PROPERTY(QVariantList results READ results NOTIFY resultsChanged)
+    Q_PROPERTY(QVariantList history READ history NOTIFY historyChanged)
     Q_PROPERTY(QVariantList services READ services CONSTANT)
     Q_PROPERTY(QString activeCategory READ activeCategory NOTIFY activeCategoryChanged)
     Q_PROPERTY(QString activeServiceId READ activeServiceId NOTIFY activeServiceChanged)
@@ -19,15 +20,17 @@ class Backend : public QObject {
     Q_PROPERTY(QString currentUrl READ currentUrl NOTIFY currentVideoChanged)
     Q_PROPERTY(QString currentTitle READ currentTitle NOTIFY currentVideoChanged)
     Q_PROPERTY(QString currentChannel READ currentChannel NOTIFY currentVideoChanged)
+    Q_PROPERTY(double currentResumePosition READ currentResumePosition NOTIFY currentVideoChanged)
     Q_PROPERTY(QString statusMessage READ statusMessage NOTIFY statusMessageChanged)
     Q_PROPERTY(QString hwLabel READ hwLabel CONSTANT)
     Q_PROPERTY(bool siriRemoteConnected READ siriRemoteConnected NOTIFY siriRemoteChanged)
 
 public:
-    explicit Backend(QObject *parent = nullptr);
+    explicit Backend(QObject *parent = nullptr, const QString &historyPath = {});
     ~Backend() override;
 
     QVariantList results() const { return m_results; }
+    QVariantList history() const { return m_history; }
     QVariantList services() const { return m_services; }
     QString activeCategory() const { return m_activeCategory; }
     QString activeServiceId() const { return m_activeServiceId; }
@@ -39,6 +42,7 @@ public:
     QString currentUrl() const { return m_currentUrl; }
     QString currentTitle() const { return m_currentTitle; }
     QString currentChannel() const { return m_currentChannel; }
+    double currentResumePosition() const { return m_currentResumePosition; }
     QString statusMessage() const { return m_statusMessage; }
     QString hwLabel() const { return m_hwLabel; }
     bool siriRemoteConnected() const { return m_siriRemoteConnected; }
@@ -47,7 +51,10 @@ public:
     Q_INVOKABLE void loadCategory(const QString &category);
     Q_INVOKABLE void openService(const QString &id);
     Q_INVOKABLE void closeWebService();
-    Q_INVOKABLE void playVideo(const QString &url, const QString &title, const QString &channel = {});
+    Q_INVOKABLE void playVideo(const QString &url, const QString &title,
+                               const QString &channel = {}, const QString &thumbnail = {},
+                               double resumeAt = 0.0);
+    Q_INVOKABLE void recordProgress(double position, double duration);
     Q_INVOKABLE void stopPlayback();
     Q_INVOKABLE void clearResults();
     Q_INVOKABLE void launchNetflix();
@@ -59,6 +66,7 @@ public:
 
 signals:
     void resultsChanged();
+    void historyChanged();
     void activeCategoryChanged();
     void activeServiceChanged();
     void searchingChanged();
@@ -71,11 +79,15 @@ private:
     void setStatus(const QString &msg);
     void launchWebApp(const QString &id, const QString &url);
     bool detectSiriRemote() const;
+    void loadHistory();
+    void saveHistory() const;
 
     QProcess *m_searchProc = nullptr;
+    QString m_historyPath;
     QString m_pendingQuery;
     QString m_activeCategory;
     QVariantList m_results;
+    QVariantList m_history;
     QVariantList m_services;
     QString m_activeServiceId = QStringLiteral("youtube");
     QString m_activeServiceName = QStringLiteral("YouTube");
@@ -86,6 +98,8 @@ private:
     QString m_currentUrl;
     QString m_currentTitle;
     QString m_currentChannel;
+    QString m_currentThumbnail;
+    double m_currentResumePosition = 0.0;
     QString m_statusMessage;
     QString m_hwLabel;
     bool m_siriRemoteConnected = false;
