@@ -110,6 +110,13 @@ Backend::Backend(QObject *parent, const QString &historyPath)
     addService("jellyfin", "Jellyfin", "", "JF", "#00A4DC", "http://localhost:8096", false, false);
 
     loadServices();
+    if (!m_cookieBrowserExplicit && historyPath.isEmpty()) {
+        const QString cfg = QStandardPaths::writableLocation(QStandardPaths::GenericConfigLocation);
+        if (QDir(cfg + "/chromium").exists())
+            m_cookieBrowser = QStringLiteral("chromium+gnomekeyring");
+        else if (QDir(cfg + "/google-chrome").exists())
+            m_cookieBrowser = QStringLiteral("chrome+gnomekeyring");
+    }
     rebuildEnabledServices();
 
     m_siriRemoteConnected = detectSiriRemote();
@@ -148,11 +155,17 @@ bool Backend::detectSiriRemote() const {
     return false;
 }
 
-void Backend::searchYouTube(const QString &query) {
-    const QString trimmed = query.trimmed();
-    if (trimmed.isEmpty())
+void Backend::setCookieBrowser(const QString &spec) {
+    const QString clean = spec.trimmed();
+    m_cookieBrowserExplicit = true;
+    if (m_cookieBrowser == clean)
         return;
+    m_cookieBrowser = clean;
+    emit cookieBrowserChanged();
+    saveServices();
+}
 
+void Backend::startYtDlpFeed(const QString &target, const QString &label, int limit) {
     const QString ytdlp = QStandardPaths::findExecutable("yt-dlp");
     if (ytdlp.isEmpty()) {
         setStatus(tr("yt-dlp is not installed"));
@@ -169,10 +182,10 @@ void Backend::searchYouTube(const QString &query) {
         m_searchProc = nullptr;
     }
 
-    m_pendingQuery = trimmed;
+    m_pendingQuery = label;
     m_searching = true;
     emit searchingChanged();
-    setStatus(tr("Searching YouTube for \"%1\"...").arg(trimmed));
+    setStatus(tr("Loading %1...").arg(label));
 
     m_searchProc = new QProcess(this);
     connect(m_searchProc, &QProcess::finished, this, [this](int exitCode, QProcess::ExitStatus exitStatus) {
@@ -189,12 +202,25 @@ void Backend::searchYouTube(const QString &query) {
         parseSearchJson(out, m_pendingQuery);
     });
 
-    m_searchProc->start(ytdlp, {
+    QStringList args = {
         "--flat-playlist",
         "--dump-single-json",
         "--no-warnings",
-        QString("ytsearch12:%1").arg(trimmed),
-    });
+        "--playlist-end",
+        QString::number(limit),
+    };
+    if (!m_cookieBrowser.isEmpty()) {
+        args << "--cookies-from-browser" << m_cookieBrowser;
+    }
+    args << target;
+    m_searchProc->start(ytdlp, args);
+}
+
+void Backend::searchYouTube(const QString &query) {
+    const QString trimmed = query.trimmed();
+    if (trimmed.isEmpty())
+        return;
+    startYtDlpFeed(QString("ytsearch12:%1").arg(trimmed), trimmed, 12);
 }
 
 void Backend::loadCategory(const QString &category) {
@@ -205,8 +231,20 @@ void Backend::loadCategory(const QString &category) {
         m_activeCategory = cat;
         emit activeCategoryChanged();
     }
+    if (cat == "Home" && !m_cookieBrowser.isEmpty()) {
+        startYtDlpFeed(QStringLiteral(":ytrec"), tr("Home"), 16);
+        return;
+    }
+    if (cat == "Subscriptions" && !m_cookieBrowser.isEmpty()) {
+        startYtDlpFeed(QStringLiteral(":ytsubs"), tr("Subscriptions"), 16);
+        return;
+    }
+    if (cat == "Watch Later" && !m_cookieBrowser.isEmpty()) {
+        startYtDlpFeed(QStringLiteral(":ytwatchlater"), tr("Watch Later"), 16);
+        return;
+    }
     QString query = cat;
-    if (cat == "Trending")
+    if (cat == "Trending" || cat == "Home")
         query = "trending videos this week";
     else if (cat == "Tech")
         query = "linux hardware tech review 4k";
@@ -443,6 +481,10 @@ void Backend::loadServices() {
     if (!doc.isObject())
         return;
     const QJsonObject root = doc.object();
+    if (root.contains("youtube_cookies")) {
+        m_cookieBrowser = root.value("youtube_cookies").toString();
+        m_cookieBrowserExplicit = true;
+    }
     const QJsonObject enabledObj = root.value("enabled").toObject();
     for (int i = 0; i < m_allServices.size(); ++i) {
         QVariantMap svc = m_allServices[i].toMap();
@@ -483,6 +525,8 @@ void Backend::saveServices() const {
     QJsonObject root;
     root.insert("enabled", enabledObj);
     root.insert("custom", customArr);
+    if (m_cookieBrowserExplicit || !m_cookieBrowser.isEmpty())
+        root.insert("youtube_cookies", m_cookieBrowser);
     QFile f(m_servicesPath);
     if (f.open(QIODevice::WriteOnly | QIODevice::Truncate))
         f.write(QJsonDocument(root).toJson(QJsonDocument::Indented));

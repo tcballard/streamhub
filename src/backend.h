@@ -12,6 +12,7 @@ class Backend : public QObject {
     Q_PROPERTY(QVariantList services READ services NOTIFY servicesChanged)
     Q_PROPERTY(QVariantList allServices READ allServices NOTIFY servicesChanged)
     Q_PROPERTY(QString activeCategory READ activeCategory NOTIFY activeCategoryChanged)
+    Q_PROPERTY(QString cookieBrowser READ cookieBrowser WRITE setCookieBrowser NOTIFY cookieBrowserChanged)
     Q_PROPERTY(QString activeServiceId READ activeServiceId NOTIFY activeServiceChanged)
     Q_PROPERTY(QString activeServiceName READ activeServiceName NOTIFY activeServiceChanged)
     Q_PROPERTY(QString activeWebUrl READ activeWebUrl NOTIFY activeServiceChanged)
@@ -35,6 +36,7 @@ public:
     QVariantList services() const { return m_services; }
     QVariantList allServices() const { return m_allServices; }
     QString activeCategory() const { return m_activeCategory; }
+    QString cookieBrowser() const { return m_cookieBrowser; }
     QString activeServiceId() const { return m_activeServiceId; }
     QString activeServiceName() const { return m_activeServiceName; }
     QString activeWebUrl() const { return m_activeWebUrl; }
@@ -51,6 +53,7 @@ public:
 
     Q_INVOKABLE void searchYouTube(const QString &query);
     Q_INVOKABLE void loadCategory(const QString &category);
+    Q_INVOKABLE void setCookieBrowser(const QString &spec);
     Q_INVOKABLE void openService(const QString &id);
     Q_INVOKABLE void openYouTubeWeb();
     Q_INVOKABLE void closeWebService();
@@ -81,6 +84,7 @@ signals:
     void historyChanged();
     void servicesChanged();
     void activeCategoryChanged();
+    void cookieBrowserChanged();
     void activeServiceChanged();
     void searchingChanged();
     void playingChanged();
@@ -94,6 +98,7 @@ signals:
 
 private:
     void setStatus(const QString &msg);
+    void startYtDlpFeed(const QString &target, const QString &label, int limit = 16);
     void launchWebApp(const QString &id, const QString &url);
     bool detectSiriRemote() const;
     void loadHistory();
@@ -107,6 +112,8 @@ private:
     QString m_servicesPath;
     QString m_pendingQuery;
     QString m_activeCategory;
+    QString m_cookieBrowser;
+    bool m_cookieBrowserExplicit = false;
     QVariantList m_results;
     QVariantList m_history;
     QVariantList m_allServices;

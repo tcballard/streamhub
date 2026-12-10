@@ -28,7 +28,9 @@ ApplicationWindow {
     property bool resumeApplied: false
     property var upNextVideo: null
     property int upNextCountdown: 0
-    readonly property var categories: ["Trending", "Tech", "Music", "Gaming", "News", "Science"]
+    readonly property var categories: backend.cookieBrowser.length > 0
+                                      ? ["Home", "Subscriptions", "Watch Later", "Trending", "Tech", "Music", "Gaming"]
+                                      : ["Trending", "Tech", "Music", "Gaming", "News", "Science"]
     readonly property var featuredVideo: (selectedIndex >= 0 && selectedIndex < backend.results.length)
                                          ? backend.results[selectedIndex]
                                          : (backend.results.length > 0 ? backend.results[0] : null)
@@ -1075,6 +1077,7 @@ ApplicationWindow {
                     id: mpv
                     anchors.fill: parent
                     Component.onCompleted: {
+                        mpv.setCookieBrowser(backend.cookieBrowser)
                         if (backend.currentUrl.length > 0)
                             mpv.loadUrl(backend.currentUrl)
                         backend.notifyPlaybackState(true, mpv.paused, mpv.duration)
@@ -1104,6 +1107,7 @@ ApplicationWindow {
                                 win.upNextVideo = null
                                 win.upNextCountdown = 0
                                 upNextTimer.stop()
+                                mpv.setCookieBrowser(backend.cookieBrowser)
                                 mpv.loadUrl(backend.currentUrl)
                             }
                         }
@@ -1618,6 +1622,67 @@ ApplicationWindow {
                                 enabled: svcRow.modelData.id !== "youtube"
                                 cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
                                 onClicked: backend.toggleService(svcRow.modelData.id)
+                            }
+                        }
+                    }
+                }
+            }
+
+            Rectangle {
+                Layout.fillWidth: true
+                Layout.preferredHeight: 1
+                color: theme.colors.selection
+            }
+
+            // YouTube browser cookie session selector
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: 8
+
+                Label {
+                    text: qsTr("YouTube login")
+                    font.pixelSize: 12
+                    font.weight: Font.DemiBold
+                    opacity: 0.8
+                }
+
+                Item { Layout.fillWidth: true }
+
+                Repeater {
+                    model: [
+                        { label: qsTr("Off"), spec: "" },
+                        { label: "Chromium", spec: "chromium+gnomekeyring" },
+                        { label: "Chrome", spec: "chrome+gnomekeyring" },
+                        { label: "Firefox", spec: "firefox" }
+                    ]
+                    delegate: Rectangle {
+                        id: cookieOpt
+                        required property var modelData
+                        readonly property bool selected: backend.cookieBrowser === modelData.spec
+                        implicitHeight: 28
+                        implicitWidth: cookieLbl.implicitWidth + 18
+                        radius: 14
+                        color: selected ? theme.accent : (cookieMouse.containsMouse ? theme.colors.selection : (theme.colors.lighter_background || theme.background))
+                        border.width: selected ? 0 : 1
+                        border.color: theme.colors.selection
+
+                        Label {
+                            id: cookieLbl
+                            anchors.centerIn: parent
+                            text: cookieOpt.modelData.label
+                            font.pixelSize: 11
+                            font.weight: cookieOpt.selected ? Font.DemiBold : Font.Normal
+                            color: cookieOpt.selected ? theme.accentForeground : theme.foreground
+                        }
+
+                        MouseArea {
+                            id: cookieMouse
+                            anchors.fill: parent
+                            hoverEnabled: true
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: {
+                                backend.setCookieBrowser(cookieOpt.modelData.spec)
+                                backend.loadCategory(cookieOpt.modelData.spec.length > 0 ? "Home" : "Trending")
                             }
                         }
                     }

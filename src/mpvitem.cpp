@@ -227,6 +227,16 @@ void MpvItem::onMpvEvents() {
     }
 }
 
+void MpvItem::setCookieBrowser(const QString &spec) {
+    if (!m_mpv)
+        return;
+    const QString clean = spec.trimmed();
+    const QByteArray opt = clean.isEmpty()
+                               ? QByteArray()
+                               : QString("cookies-from-browser=%1").arg(clean).toUtf8();
+    mpv_set_option_string(m_mpv, "ytdl-raw-options", opt.constData());
+}
+
 void MpvItem::loadUrl(const QString &url) {
     if (!m_mpv || url.isEmpty())
         return;

@@ -190,7 +190,9 @@ int main(int argc, char *argv[]) {
             QCoreApplication::quit();
         });
     } else {
-        QTimer::singleShot(0, &backend, [&backend] { backend.loadCategory("Trending"); });
+        QTimer::singleShot(0, &backend, [&backend] {
+            backend.loadCategory(backend.cookieBrowser().isEmpty() ? "Trending" : "Home");
+        });
     }
 
     return app.exec();
