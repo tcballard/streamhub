@@ -287,22 +287,16 @@ ApplicationWindow {
                             color: svcBtn.modelData.color
                         }
 
-                        Rectangle {
+                        Image {
                             anchors.centerIn: parent
-                            width: 34
-                            height: 28
-                            radius: 7
-                            color: svcBtn.active ? svcBtn.modelData.color : "transparent"
-                            border.width: svcBtn.active ? 0 : 1
-                            border.color: svcMouse.containsMouse ? svcBtn.modelData.color : theme.colors.selection
-
-                            Label {
-                                anchors.centerIn: parent
-                                text: svcBtn.modelData.badge
-                                font.pixelSize: svcBtn.modelData.badge.length > 1 ? 12 : 15
-                                font.weight: Font.Black
-                                color: svcBtn.active ? "#FFFFFF" : svcBtn.modelData.color
-                            }
+                            width: 32
+                            height: 32
+                            source: svcBtn.modelData.icon
+                            sourceSize.width: 64
+                            sourceSize.height: 64
+                            fillMode: Image.PreserveAspectFit
+                            smooth: true
+                            opacity: svcBtn.active || svcMouse.containsMouse ? 1.0 : 0.85
                         }
 
                         MouseArea {
@@ -502,38 +496,50 @@ ApplicationWindow {
 
                 Item { Layout.fillWidth: true }
 
-                // Quick Netflix pill on right of chip row
-                Rectangle {
-                    implicitHeight: 32
-                    implicitWidth: nfPillRow.implicitWidth + 24
-                    radius: 16
-                    color: nfPillMouse.containsMouse ? "#E50914" : (theme.colors.lighter_background || theme.background)
-                    border.width: 1
-                    border.color: "#E50914"
+                // Streaming services quick-launch bar with official icons
+                RowLayout {
+                    spacing: 8
+                    Repeater {
+                        model: backend.services
+                        delegate: Rectangle {
+                            id: bannerSvc
+                            required property var modelData
+                            visible: modelData.id !== "youtube"
+                            implicitHeight: 32
+                            implicitWidth: bannerSvcRow.implicitWidth + 16
+                            radius: 16
+                            color: bannerSvcMouse.containsMouse ? theme.colors.selection : (theme.colors.lighter_background || theme.background)
+                            border.width: 1
+                            border.color: bannerSvcMouse.containsMouse ? modelData.color : theme.colors.selection
 
-                    RowLayout {
-                        id: nfPillRow
-                        anchors.centerIn: parent
-                        spacing: 6
-                        Label {
-                            text: "N"
-                            font.pixelSize: 13
-                            font.weight: Font.Black
-                            color: nfPillMouse.containsMouse ? "#FFFFFF" : "#E50914"
+                            RowLayout {
+                                id: bannerSvcRow
+                                anchors.centerIn: parent
+                                spacing: 6
+                                Image {
+                                    Layout.preferredWidth: 18
+                                    Layout.preferredHeight: 18
+                                    source: bannerSvc.modelData.icon
+                                    sourceSize.width: 36
+                                    sourceSize.height: 36
+                                    fillMode: Image.PreserveAspectFit
+                                    smooth: true
+                                }
+                                Label {
+                                    text: bannerSvc.modelData.name
+                                    font.pixelSize: 12
+                                    font.weight: Font.Medium
+                                    color: theme.foreground
+                                }
+                            }
+                            MouseArea {
+                                id: bannerSvcMouse
+                                anchors.fill: parent
+                                hoverEnabled: true
+                                cursorShape: Qt.PointingHandCursor
+                                onClicked: backend.openService(bannerSvc.modelData.id)
+                            }
                         }
-                        Label {
-                            text: qsTr("Open Netflix")
-                            font.pixelSize: 12
-                            font.weight: Font.DemiBold
-                            color: nfPillMouse.containsMouse ? "#FFFFFF" : theme.foreground
-                        }
-                    }
-                    MouseArea {
-                        id: nfPillMouse
-                        anchors.fill: parent
-                        hoverEnabled: true
-                        cursorShape: Qt.PointingHandCursor
-                        onClicked: backend.launchNetflix()
                     }
                 }
             }

@@ -1,3 +1,20 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64">
-  <rect width="64" height="64" rx="14" fill="#FFD60A"/>
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#1A1B26"/>
+      <stop offset="100%" stop-color="#0E0F16"/>
+    </linearGradient>
+    <linearGradient id="accent" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#FF3B5C"/>
+      <stop offset="100%" stop-color="#FF7A2F"/>
+    </linearGradient>
+  </defs>
+  <rect width="64" height="64" rx="15" fill="url(#bg)"/>
+  <rect x="2" y="2" width="60" height="60" rx="13" fill="none" stroke="#FFFFFF" stroke-opacity="0.12" stroke-width="1.5"/>
+  <!-- Cinema screen frame -->
+  <rect x="11" y="14" width="42" height="29" rx="6" fill="#090A0F" stroke="url(#accent)" stroke-width="2.5"/>
+  <!-- Play triangle -->
+  <path d="M27.5 22.5 L27.5 34.5 L38.5 28.5 Z" fill="url(#accent)"/>
+  <!-- TV stand bar -->
+  <rect x="22" y="48" width="20" height="3" rx="1.5" fill="#FFFFFF" fill-opacity="0.75"/>
 </svg>

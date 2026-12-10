@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48" width="48" height="48">
+  <rect width="48" height="48" rx="10" fill="#18181B"/>
+  <!-- Authentic BBC iPlayer pink play mark -->
+  <rect x="12" y="13" width="5.5" height="5.5" rx="1" fill="#FF4C98"/>
+  <rect x="12" y="21" width="5.5" height="14" rx="1" fill="#FF4C98"/>
+  <path d="M21.5 13L38 24 21.5 35V28.5L28.5 24 21.5 19.5V13Z" fill="#FF4C98"/>
+</svg>

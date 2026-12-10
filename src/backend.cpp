@@ -67,23 +67,23 @@ Backend::Backend(QObject *parent) : QObject(parent) {
     m_webEngineAvailable = false;
 #endif
 
-    auto addService = [&](const QString &id, const QString &name, const QString &badge,
+    auto addService = [&](const QString &id, const QString &name, const QString &icon,
                           const QString &color, const QString &url, bool native) {
         QVariantMap s;
         s.insert("id", id);
         s.insert("name", name);
-        s.insert("badge", badge);
+        s.insert("icon", icon);
         s.insert("color", color);
         s.insert("url", url);
         s.insert("native", native);
         m_services.append(s);
     };
-    addService("youtube", "YouTube", "▶", "#FF0000", "https://www.youtube.com", true);
-    addService("netflix", "Netflix", "N", "#E50914", "https://www.netflix.com", false);
-    addService("prime", "Prime Video", "P", "#00A8E1", "https://www.primevideo.com", false);
-    addService("disney", "Disney+", "D+", "#113CCF", "https://www.disneyplus.com", false);
-    addService("max", "Max", "M", "#002BE7", "https://play.max.com", false);
-    addService("iplayer", "BBC iPlayer", "iP", "#FF4C98", "https://www.bbc.co.uk/iplayer", false);
+    addService("youtube", "YouTube", "qrc:/icons/youtube.svg", "#FF0000", "https://www.youtube.com", true);
+    addService("netflix", "Netflix", "qrc:/icons/netflix.svg", "#E50914", "https://www.netflix.com", false);
+    addService("prime", "Prime Video", "qrc:/icons/prime.svg", "#00A8E1", "https://www.primevideo.com", false);
+    addService("disney", "Disney+", "qrc:/icons/disney.svg", "#113CCF", "https://www.disneyplus.com", false);
+    addService("max", "Max", "qrc:/icons/max.svg", "#002BE7", "https://play.max.com", false);
+    addService("iplayer", "BBC iPlayer", "qrc:/icons/iplayer.svg", "#FF4C98", "https://www.bbc.co.uk/iplayer", false);
 
     m_siriRemoteConnected = detectSiriRemote();
     m_statusMessage = tr("Press / to search YouTube or pick an app below");

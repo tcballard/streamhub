@@ -3,6 +3,12 @@
         <file alias="Main.qml">Main.qml</file>
         <file alias="WebServicePane.qml">WebServicePane.qml</file>
         <file alias="omarchy-streaming.svg">../share/omarchy-streaming.svg</file>
+        <file alias="icons/youtube.svg">../share/icons/youtube.svg</file>
+        <file alias="icons/netflix.svg">../share/icons/netflix.svg</file>
+        <file alias="icons/prime.svg">../share/icons/prime.svg</file>
+        <file alias="icons/disney.svg">../share/icons/disney.svg</file>
+        <file alias="icons/max.svg">../share/icons/max.svg</file>
+        <file alias="icons/iplayer.svg">../share/icons/iplayer.svg</file>
         <file alias="i18n/en.json">i18n/en.json</file>
         <file alias="i18n/da.json">i18n/da.json</file>
     </qresource>
