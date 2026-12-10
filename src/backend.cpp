@@ -1,13 +1,17 @@
 #include "backend.h"
 
+#include <QDesktopServices>
 #include <QDir>
 #include <QFile>
+#include <QFileInfo>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QRegularExpression>
 #include <QStandardPaths>
 #include <QSysInfo>
 #include <QTextStream>
+#include <QUrl>
 #include <QVariantMap>
 
 namespace {
@@ -59,7 +63,11 @@ Backend::Backend(QObject *parent, const QString &historyPath)
       m_historyPath(historyPath.isEmpty()
                         ? QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation)
                               + "/omarchy-streaming/history.json"
-                        : historyPath) {
+                        : historyPath),
+      m_servicesPath(historyPath.isEmpty()
+                         ? QStandardPaths::writableLocation(QStandardPaths::GenericConfigLocation)
+                               + "/omarchy-streaming/services.json"
+                         : QFileInfo(historyPath).dir().filePath("services.json")) {
     const QString arch = QSysInfo::currentCpuArchitecture();
     const int ram = readTotalRamMb();
     const bool lowRam = (ram > 0 && ram <= 2500);
@@ -73,22 +81,35 @@ Backend::Backend(QObject *parent, const QString &historyPath)
 #endif
 
     auto addService = [&](const QString &id, const QString &name, const QString &icon,
-                          const QString &color, const QString &url, bool native) {
+                          const QString &badge, const QString &color, const QString &url,
+                          bool native, bool enabled) {
         QVariantMap s;
         s.insert("id", id);
         s.insert("name", name);
         s.insert("icon", icon);
+        s.insert("badge", badge);
         s.insert("color", color);
         s.insert("url", url);
         s.insert("native", native);
-        m_services.append(s);
+        s.insert("enabled", enabled);
+        s.insert("custom", false);
+        m_allServices.append(s);
     };
-    addService("youtube", "YouTube", "qrc:/icons/youtube.svg", "#FF0000", "https://www.youtube.com", true);
-    addService("netflix", "Netflix", "qrc:/icons/netflix.svg", "#E50914", "https://www.netflix.com", false);
-    addService("prime", "Prime Video", "qrc:/icons/prime.svg", "#00A8E1", "https://www.primevideo.com", false);
-    addService("disney", "Disney+", "qrc:/icons/disney.svg", "#113CCF", "https://www.disneyplus.com", false);
-    addService("max", "Max", "qrc:/icons/max.svg", "#002BE7", "https://play.max.com", false);
-    addService("iplayer", "BBC iPlayer", "qrc:/icons/iplayer.svg", "#FF4C98", "https://www.bbc.co.uk/iplayer", false);
+    addService("youtube", "YouTube", "qrc:/icons/youtube.svg", "▶", "#FF0000", "https://www.youtube.com", true, true);
+    addService("netflix", "Netflix", "qrc:/icons/netflix.svg", "N", "#E50914", "https://www.netflix.com", false, true);
+    addService("prime", "Prime Video", "qrc:/icons/prime.svg", "P", "#00A8E1", "https://www.primevideo.com", false, true);
+    addService("disney", "Disney+", "qrc:/icons/disney.svg", "D+", "#29A9FF", "https://www.disneyplus.com", false, true);
+    addService("max", "Max", "qrc:/icons/max.svg", "M", "#4A7BFF", "https://play.max.com", false, true);
+    addService("iplayer", "BBC iPlayer", "qrc:/icons/iplayer.svg", "iP", "#FF4C98", "https://www.bbc.co.uk/iplayer", false, true);
+    addService("appletv", "Apple TV+", "", "tv+", "#A1A1AA", "https://tv.apple.com", false, false);
+    addService("twitch", "Twitch", "", "Tw", "#9146FF", "https://www.twitch.tv", false, false);
+    addService("paramount", "Paramount+", "", "P+", "#0064FF", "https://www.paramountplus.com", false, false);
+    addService("itvx", "ITVX", "", "ITV", "#D6FF00", "https://www.itv.com", false, false);
+    addService("plex", "Plex", "", "Px", "#E5A00D", "https://app.plex.tv", false, false);
+    addService("jellyfin", "Jellyfin", "", "JF", "#00A4DC", "http://localhost:8096", false, false);
+
+    loadServices();
+    rebuildEnabledServices();
 
     m_siriRemoteConnected = detectSiriRemote();
     m_statusMessage = tr("Press / to search YouTube or pick an app below");
@@ -381,25 +402,170 @@ void Backend::launchWebApp(const QString &id, const QString &url) {
         if (!browser.isEmpty())
             break;
     }
-    if (browser.isEmpty()) {
-        setStatus(tr("Chromium is not installed"));
+    if (!browser.isEmpty()) {
+        const QString profileDir = QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation)
+                                   + "/omarchy-streaming/profiles/" + id;
+        QDir().mkpath(profileDir);
+
+        QProcess::startDetached(browser, {
+            QString("--app=%1").arg(url),
+            QString("--user-data-dir=%1").arg(profileDir),
+            QString("--class=omarchy-stream-%1").arg(id),
+            "--ozone-platform-hint=auto",
+            "--enable-features=VaapiVideoDecodeLinuxGL,UseOzonePlatform",
+            "--no-first-run",
+            "--no-default-browser-check",
+        });
+        setStatus(tr("Launched %1").arg(id));
         return;
     }
 
-    const QString profileDir = QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation)
-                               + "/omarchy-streaming/profiles/" + id;
-    QDir().mkpath(profileDir);
+    const QString firefox = QStandardPaths::findExecutable("firefox");
+    if (!firefox.isEmpty()) {
+        QProcess::startDetached(firefox, {"--new-window", url});
+        setStatus(tr("Launched %1").arg(id));
+        return;
+    }
 
-    QProcess::startDetached(browser, {
-        QString("--app=%1").arg(url),
-        QString("--user-data-dir=%1").arg(profileDir),
-        QString("--class=omarchy-stream-%1").arg(id),
-        "--ozone-platform-hint=auto",
-        "--enable-features=VaapiVideoDecodeLinuxGL,UseOzonePlatform",
-        "--no-first-run",
-        "--no-default-browser-check",
-    });
-    setStatus(tr("Launched %1").arg(id));
+    if (QDesktopServices::openUrl(QUrl(url))) {
+        setStatus(tr("Launched %1").arg(id));
+        return;
+    }
+    setStatus(tr("No browser is installed"));
+}
+
+void Backend::loadServices() {
+    QFile f(m_servicesPath);
+    if (!f.open(QIODevice::ReadOnly))
+        return;
+    const QJsonDocument doc = QJsonDocument::fromJson(f.readAll());
+    if (!doc.isObject())
+        return;
+    const QJsonObject root = doc.object();
+    const QJsonObject enabledObj = root.value("enabled").toObject();
+    for (int i = 0; i < m_allServices.size(); ++i) {
+        QVariantMap svc = m_allServices[i].toMap();
+        const QString id = svc.value("id").toString();
+        if (id != "youtube" && enabledObj.contains(id)) {
+            svc.insert("enabled", enabledObj.value(id).toBool());
+            m_allServices[i] = svc;
+        }
+    }
+    for (const QJsonValue &v : root.value("custom").toArray()) {
+        if (!v.isObject())
+            continue;
+        QVariantMap svc = v.toObject().toVariantMap();
+        if (svc.value("id").toString().isEmpty() || svc.value("url").toString().isEmpty())
+            continue;
+        svc.insert("custom", true);
+        svc.insert("native", false);
+        if (!svc.contains("enabled"))
+            svc.insert("enabled", true);
+        m_allServices.append(svc);
+    }
+}
+
+void Backend::saveServices() const {
+    if (m_servicesPath.isEmpty())
+        return;
+    QDir().mkpath(QFileInfo(m_servicesPath).absolutePath());
+    QJsonObject enabledObj;
+    QJsonArray customArr;
+    for (const QVariant &v : m_allServices) {
+        const QVariantMap svc = v.toMap();
+        if (svc.value("custom").toBool()) {
+            customArr.append(QJsonObject::fromVariantMap(svc));
+        } else {
+            enabledObj.insert(svc.value("id").toString(), svc.value("enabled").toBool());
+        }
+    }
+    QJsonObject root;
+    root.insert("enabled", enabledObj);
+    root.insert("custom", customArr);
+    QFile f(m_servicesPath);
+    if (f.open(QIODevice::WriteOnly | QIODevice::Truncate))
+        f.write(QJsonDocument(root).toJson(QJsonDocument::Indented));
+}
+
+void Backend::rebuildEnabledServices() {
+    QVariantList enabled;
+    for (const QVariant &v : m_allServices) {
+        if (v.toMap().value("enabled").toBool())
+            enabled.append(v);
+    }
+    m_services = enabled;
+    emit servicesChanged();
+}
+
+void Backend::toggleService(const QString &id) {
+    if (id == "youtube")
+        return;
+    for (int i = 0; i < m_allServices.size(); ++i) {
+        QVariantMap svc = m_allServices[i].toMap();
+        if (svc.value("id").toString() != id)
+            continue;
+        const bool next = !svc.value("enabled").toBool();
+        svc.insert("enabled", next);
+        m_allServices[i] = svc;
+        if (!next && m_activeServiceId == id)
+            closeWebService();
+        saveServices();
+        rebuildEnabledServices();
+        return;
+    }
+}
+
+bool Backend::addCustomService(const QString &name, const QString &url, const QString &color) {
+    const QString cleanName = name.trimmed();
+    QString cleanUrl = url.trimmed();
+    if (cleanName.isEmpty() || cleanUrl.isEmpty())
+        return false;
+    if (!cleanUrl.startsWith("http://") && !cleanUrl.startsWith("https://"))
+        cleanUrl.prepend("https://");
+
+    QString id = cleanName.toLower();
+    id.remove(QRegularExpression("[^a-z0-9]+"));
+    if (id.isEmpty())
+        id = "custom";
+    QString uniqueId = "custom-" + id;
+    int suffix = 2;
+    auto exists = [&](const QString &cand) {
+        for (const QVariant &v : m_allServices)
+            if (v.toMap().value("id").toString() == cand)
+                return true;
+        return false;
+    };
+    while (exists(uniqueId))
+        uniqueId = QString("custom-%1-%2").arg(id).arg(suffix++);
+
+    QVariantMap svc;
+    svc.insert("id", uniqueId);
+    svc.insert("name", cleanName);
+    svc.insert("icon", QString());
+    svc.insert("badge", cleanName.left(2).toUpper());
+    svc.insert("color", color.trimmed().isEmpty() ? QStringLiteral("#7aa2f7") : color.trimmed());
+    svc.insert("url", cleanUrl);
+    svc.insert("native", false);
+    svc.insert("enabled", true);
+    svc.insert("custom", true);
+    m_allServices.append(svc);
+    saveServices();
+    rebuildEnabledServices();
+    return true;
+}
+
+void Backend::removeCustomService(const QString &id) {
+    for (int i = 0; i < m_allServices.size(); ++i) {
+        const QVariantMap svc = m_allServices[i].toMap();
+        if (svc.value("id").toString() == id && svc.value("custom").toBool()) {
+            m_allServices.removeAt(i);
+            if (m_activeServiceId == id)
+                closeWebService();
+            saveServices();
+            rebuildEnabledServices();
+            return;
+        }
+    }
 }
 
 void Backend::openService(const QString &id) {
@@ -407,7 +573,7 @@ void Backend::openService(const QString &id) {
         closeWebService();
         return;
     }
-    for (const QVariant &v : m_services) {
+    for (const QVariant &v : m_allServices) {
         const QVariantMap svc = v.toMap();
         if (svc.value("id").toString() != id)
             continue;

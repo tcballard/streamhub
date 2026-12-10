@@ -233,9 +233,27 @@ private slots:
     }
 
     void servicesIncludeMajorPlatforms() {
-        Backend backend;
+        QTemporaryDir dir;
+        const QString histPath = dir.filePath("history.json");
+        Backend backend(nullptr, histPath);
         QCOMPARE(backend.services().size(), 6);
+        QCOMPARE(backend.allServices().size(), 12);
         QCOMPARE(backend.activeServiceId(), QString("youtube"));
+
+        // Toggling a built-in service and adding a custom service persists across reloads.
+        backend.toggleService("plex");
+        QCOMPARE(backend.services().size(), 7);
+        QVERIFY(backend.addCustomService("Nebula", "nebula.tv"));
+        QCOMPARE(backend.services().size(), 8);
+
+        Backend reloaded(nullptr, histPath);
+        QCOMPARE(reloaded.services().size(), 8);
+        QCOMPARE(reloaded.allServices().size(), 13);
+
+        const QString customId = reloaded.allServices().last().toMap().value("id").toString();
+        reloaded.removeCustomService(customId);
+        QCOMPARE(reloaded.services().size(), 7);
+
         if (backend.webEngineAvailable()) {
             backend.openService("netflix");
             QCOMPARE(backend.activeServiceId(), QString("netflix"));

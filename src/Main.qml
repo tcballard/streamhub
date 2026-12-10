@@ -20,7 +20,7 @@ ApplicationWindow {
     Material.foreground: theme.foreground
 
     readonly property bool rightToLeft: Qt.application.layoutDirection === Qt.RightToLeft
-    readonly property bool typing: searchField.activeFocus || backend.activeWebUrl.length > 0
+    readonly property bool typing: searchField.activeFocus || backend.activeWebUrl.length > 0 || servicesModal.opened
     property int selectedIndex: -1
     property bool osdVisible: true
     property bool muted: false
@@ -203,6 +203,8 @@ ApplicationWindow {
         onActivated: {
             if (help.opened) {
                 help.close()
+            } else if (servicesModal.opened) {
+                servicesModal.close()
             } else if (backend.playing) {
                 win.stopAndSave()
             } else if (win.visibility === Window.FullScreen) {
@@ -914,12 +916,31 @@ ApplicationWindow {
                             anchors.centerIn: parent
                             width: 40
                             height: 22
-                            source: svcBtn.modelData.icon
+                            visible: svcBtn.modelData.icon && svcBtn.modelData.icon.length > 0
+                            source: svcBtn.modelData.icon || ""
                             sourceSize.width: 128
                             sourceSize.height: 72
                             fillMode: Image.PreserveAspectFit
                             smooth: true
                             opacity: svcBtn.active || svcMouse.containsMouse ? 1.0 : 0.88
+                        }
+
+                        Rectangle {
+                            anchors.centerIn: parent
+                            width: 36
+                            height: 26
+                            radius: 7
+                            visible: !(svcBtn.modelData.icon && svcBtn.modelData.icon.length > 0)
+                            color: svcBtn.active ? svcBtn.modelData.color : "transparent"
+                            border.width: svcBtn.active ? 0 : 1
+                            border.color: svcBtn.modelData.color
+                            Label {
+                                anchors.centerIn: parent
+                                text: svcBtn.modelData.badge || "?"
+                                font.pixelSize: 11
+                                font.weight: Font.Bold
+                                color: svcBtn.active ? "#FFFFFF" : svcBtn.modelData.color
+                            }
                         }
 
                         MouseArea {
@@ -939,6 +960,33 @@ ApplicationWindow {
                 }
 
                 Item { Layout.fillHeight: true }
+
+                // Manage Services & Accounts (+) button
+                Rectangle {
+                    Layout.alignment: Qt.AlignHCenter
+                    Layout.preferredWidth: 44
+                    Layout.preferredHeight: 44
+                    radius: Math.min(10, theme.radius > 0 ? theme.radius : 8)
+                    color: navAddMouse.containsMouse || servicesModal.opened ? theme.colors.selection : "transparent"
+                    ToolTip.visible: navAddMouse.containsMouse
+                    ToolTip.text: qsTr("Manage Services")
+
+                    Label {
+                        anchors.centerIn: parent
+                        text: "+"
+                        font.pixelSize: 22
+                        font.weight: Font.Medium
+                        opacity: 0.85
+                    }
+
+                    MouseArea {
+                        id: navAddMouse
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: servicesModal.open()
+                    }
+                }
 
                 // Shortcuts (?) button
                 Rectangle {
@@ -1272,6 +1320,214 @@ ApplicationWindow {
                 font.family: "monospace"
                 font.pixelSize: 11
                 opacity: 0.6
+            }
+        }
+    }
+
+    // ─── Services & Accounts Manager Overlay ───────────────────────────────
+    Popup {
+        id: servicesModal
+        objectName: "servicesModal"
+        anchors.centerIn: Overlay.overlay
+        width: Math.min(win.width - 64, 560)
+        height: Math.min(win.height - 64, 580)
+        modal: true
+        focus: true
+        padding: 22
+        background: Rectangle {
+            color: theme.background
+            border.color: theme.colors.selection
+            radius: theme.radius > 0 ? theme.radius : 12
+        }
+
+        ColumnLayout {
+            anchors.fill: parent
+            spacing: 14
+
+            RowLayout {
+                Layout.fillWidth: true
+                ColumnLayout {
+                    Layout.fillWidth: true
+                    spacing: 2
+                    Label {
+                        text: qsTr("Services & Accounts")
+                        font.pixelSize: 18
+                        font.weight: Font.Bold
+                    }
+                    Label {
+                        text: qsTr("Toggle streaming services, sign in, or add your own")
+                        font.pixelSize: 12
+                        opacity: 0.65
+                    }
+                }
+                Button {
+                    text: "×"
+                    flat: true
+                    onClicked: servicesModal.close()
+                }
+            }
+
+            ListView {
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                clip: true
+                spacing: 6
+                model: backend.allServices
+
+                delegate: Rectangle {
+                    id: svcRow
+                    required property var modelData
+                    width: ListView.view.width
+                    height: 52
+                    radius: theme.radius > 0 ? Math.min(theme.radius, 10) : 8
+                    color: theme.colors.lighter_background || theme.colors.selection
+
+                    RowLayout {
+                        anchors.fill: parent
+                        anchors.leftMargin: 12
+                        anchors.rightMargin: 10
+                        spacing: 12
+
+                        Item {
+                            Layout.preferredWidth: 42
+                            Layout.preferredHeight: 24
+                            Image {
+                                anchors.fill: parent
+                                visible: svcRow.modelData.icon && svcRow.modelData.icon.length > 0
+                                source: svcRow.modelData.icon || ""
+                                sourceSize.width: 120
+                                sourceSize.height: 60
+                                fillMode: Image.PreserveAspectFit
+                                smooth: true
+                            }
+                            Rectangle {
+                                anchors.centerIn: parent
+                                width: 34
+                                height: 22
+                                radius: 5
+                                visible: !(svcRow.modelData.icon && svcRow.modelData.icon.length > 0)
+                                color: "transparent"
+                                border.width: 1
+                                border.color: svcRow.modelData.color
+                                Label {
+                                    anchors.centerIn: parent
+                                    text: svcRow.modelData.badge || "?"
+                                    font.pixelSize: 10
+                                    font.bold: true
+                                    color: svcRow.modelData.color
+                                }
+                            }
+                        }
+
+                        ColumnLayout {
+                            Layout.fillWidth: true
+                            spacing: 1
+                            Label {
+                                text: svcRow.modelData.name
+                                font.pixelSize: 13
+                                font.weight: Font.DemiBold
+                                elide: Text.ElideRight
+                                Layout.fillWidth: true
+                            }
+                            Label {
+                                text: svcRow.modelData.url
+                                font.pixelSize: 11
+                                opacity: 0.55
+                                elide: Text.ElideRight
+                                Layout.fillWidth: true
+                            }
+                        }
+
+                        Button {
+                            text: svcRow.modelData.id === "youtube" ? qsTr("Home") : qsTr("Open")
+                            flat: true
+                            onClicked: {
+                                servicesModal.close()
+                                backend.openService(svcRow.modelData.id)
+                            }
+                        }
+
+                        Button {
+                            visible: svcRow.modelData.custom === true
+                            text: "×"
+                            flat: true
+                            onClicked: backend.removeCustomService(svcRow.modelData.id)
+                        }
+
+                        Rectangle {
+                            Layout.preferredWidth: 40
+                            Layout.preferredHeight: 22
+                            radius: 11
+                            opacity: svcRow.modelData.id === "youtube" ? 0.5 : 1.0
+                            color: svcRow.modelData.enabled === true ? theme.accent : theme.colors.selection
+                            Behavior on color { ColorAnimation { duration: 120 } }
+
+                            Rectangle {
+                                width: 16
+                                height: 16
+                                radius: 8
+                                anchors.verticalCenter: parent.verticalCenter
+                                x: svcRow.modelData.enabled === true ? parent.width - width - 3 : 3
+                                color: svcRow.modelData.enabled === true ? theme.accentForeground : theme.foreground
+                                Behavior on x { NumberAnimation { duration: 120; easing.type: Easing.OutCubic } }
+                            }
+
+                            MouseArea {
+                                anchors.fill: parent
+                                enabled: svcRow.modelData.id !== "youtube"
+                                cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
+                                onClicked: backend.toggleService(svcRow.modelData.id)
+                            }
+                        }
+                    }
+                }
+            }
+
+            Rectangle {
+                Layout.fillWidth: true
+                Layout.preferredHeight: 1
+                color: theme.colors.selection
+            }
+
+            // Add custom service form
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: 8
+
+                TextField {
+                    id: customNameField
+                    Layout.preferredWidth: 140
+                    placeholderText: qsTr("Name (e.g. Plex)")
+                    font.pixelSize: 12
+                }
+
+                TextField {
+                    id: customUrlField
+                    Layout.fillWidth: true
+                    placeholderText: qsTr("https://...")
+                    font.pixelSize: 12
+                    onAccepted: addCustomBtn.clicked()
+                }
+
+                Button {
+                    id: addCustomBtn
+                    text: qsTr("Add")
+                    highlighted: true
+                    enabled: customNameField.text.trim().length > 0 && customUrlField.text.trim().length > 0
+                    contentItem: Label {
+                        text: addCustomBtn.text
+                        font: addCustomBtn.font
+                        color: theme.accentForeground
+                        horizontalAlignment: Text.AlignHCenter
+                        verticalAlignment: Text.AlignVCenter
+                    }
+                    onClicked: {
+                        if (backend.addCustomService(customNameField.text, customUrlField.text)) {
+                            customNameField.text = ""
+                            customUrlField.text = ""
+                        }
+                    }
+                }
             }
         }
     }

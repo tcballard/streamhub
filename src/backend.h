@@ -9,7 +9,8 @@ class Backend : public QObject {
     Q_OBJECT
     Q_PROPERTY(QVariantList results READ results NOTIFY resultsChanged)
     Q_PROPERTY(QVariantList history READ history NOTIFY historyChanged)
-    Q_PROPERTY(QVariantList services READ services CONSTANT)
+    Q_PROPERTY(QVariantList services READ services NOTIFY servicesChanged)
+    Q_PROPERTY(QVariantList allServices READ allServices NOTIFY servicesChanged)
     Q_PROPERTY(QString activeCategory READ activeCategory NOTIFY activeCategoryChanged)
     Q_PROPERTY(QString activeServiceId READ activeServiceId NOTIFY activeServiceChanged)
     Q_PROPERTY(QString activeServiceName READ activeServiceName NOTIFY activeServiceChanged)
@@ -32,6 +33,7 @@ public:
     QVariantList results() const { return m_results; }
     QVariantList history() const { return m_history; }
     QVariantList services() const { return m_services; }
+    QVariantList allServices() const { return m_allServices; }
     QString activeCategory() const { return m_activeCategory; }
     QString activeServiceId() const { return m_activeServiceId; }
     QString activeServiceName() const { return m_activeServiceName; }
@@ -51,6 +53,9 @@ public:
     Q_INVOKABLE void loadCategory(const QString &category);
     Q_INVOKABLE void openService(const QString &id);
     Q_INVOKABLE void closeWebService();
+    Q_INVOKABLE void toggleService(const QString &id);
+    Q_INVOKABLE bool addCustomService(const QString &name, const QString &url, const QString &color = {});
+    Q_INVOKABLE void removeCustomService(const QString &id);
     Q_INVOKABLE void playVideo(const QString &url, const QString &title,
                                const QString &channel = {}, const QString &thumbnail = {},
                                double resumeAt = 0.0);
@@ -67,6 +72,7 @@ public:
 signals:
     void resultsChanged();
     void historyChanged();
+    void servicesChanged();
     void activeCategoryChanged();
     void activeServiceChanged();
     void searchingChanged();
@@ -81,13 +87,18 @@ private:
     bool detectSiriRemote() const;
     void loadHistory();
     void saveHistory() const;
+    void loadServices();
+    void saveServices() const;
+    void rebuildEnabledServices();
 
     QProcess *m_searchProc = nullptr;
     QString m_historyPath;
+    QString m_servicesPath;
     QString m_pendingQuery;
     QString m_activeCategory;
     QVariantList m_results;
     QVariantList m_history;
+    QVariantList m_allServices;
     QVariantList m_services;
     QString m_activeServiceId = QStringLiteral("youtube");
     QString m_activeServiceName = QStringLiteral("YouTube");
