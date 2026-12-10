@@ -26,6 +26,8 @@ ApplicationWindow {
     property bool muted: false
     property real savedVolume: 100
     property bool resumeApplied: false
+    property var upNextVideo: null
+    property int upNextCountdown: 0
     readonly property var categories: ["Trending", "Tech", "Music", "Gaming", "News", "Science"]
     readonly property var featuredVideo: (selectedIndex >= 0 && selectedIndex < backend.results.length)
                                          ? backend.results[selectedIndex]
@@ -39,7 +41,42 @@ ApplicationWindow {
         function onPlayingChanged() {
             if (backend.playing) {
                 win.resumeApplied = false
+                win.upNextVideo = null
+                win.upNextCountdown = 0
+                upNextTimer.stop()
                 win.wakeOsd()
+            } else {
+                win.upNextVideo = null
+                win.upNextCountdown = 0
+                upNextTimer.stop()
+                backend.notifyPlaybackState(false, false, 0)
+            }
+        }
+        function onMprisPlayPause() {
+            if (playerLoader.item) playerLoader.item.togglePause()
+            win.wakeOsd()
+        }
+        function onMprisStop() {
+            win.stopAndSave()
+        }
+        function onMprisSeek(delta) {
+            if (playerLoader.item) playerLoader.item.seekRelative(delta)
+            win.wakeOsd()
+        }
+    }
+
+    Timer {
+        id: upNextTimer
+        interval: 1000
+        repeat: true
+        onTriggered: {
+            if (win.upNextCountdown > 1) {
+                win.upNextCountdown -= 1
+            } else {
+                stop()
+                win.upNextVideo = null
+                win.upNextCountdown = 0
+                backend.playNext()
             }
         }
     }
@@ -420,7 +457,7 @@ ApplicationWindow {
                                 Image {
                                     Layout.preferredWidth: 24
                                     Layout.preferredHeight: 17
-                                    source: "qrc:/icons/youtube.svg"
+                                    source: backend.themedIcon("qrc:/icons/youtube.svg", theme.accent, theme.background)
                                     sourceSize.width: 48
                                     sourceSize.height: 34
                                     fillMode: Image.PreserveAspectFit
@@ -540,7 +577,7 @@ ApplicationWindow {
                                         smooth: true
                                     }
 
-                                    // YouTube red resume progress bar
+                                    // Theme-colored resume progress bar
                                     Rectangle {
                                         anchors.left: parent.left
                                         anchors.right: parent.right
@@ -552,7 +589,7 @@ ApplicationWindow {
                                             anchors.top: parent.top
                                             anchors.bottom: parent.bottom
                                             width: parent.width * Math.max(0.05, Math.min(1.0, histCard.modelData.progress || 0))
-                                            color: "#FF0000"
+                                            color: theme.accent
                                         }
                                     }
                                 }
@@ -676,7 +713,7 @@ ApplicationWindow {
                                             radius: 4
                                             implicitHeight: 20
                                             implicitWidth: durText.implicitWidth + 10
-                                            color: cardRoot.modelData.duration === "LIVE" ? "#CCFF0000" : "#D9000000"
+                                            color: cardRoot.modelData.duration === "LIVE" ? (theme.colors.red || theme.accent) : "#D9000000"
 
                                             Label {
                                                 id: durText
@@ -909,7 +946,7 @@ ApplicationWindow {
                             width: 4
                             height: 24
                             radius: 2
-                            color: svcBtn.modelData.color
+                            color: theme.accent
                         }
 
                         Image {
@@ -917,12 +954,16 @@ ApplicationWindow {
                             width: 40
                             height: 22
                             visible: svcBtn.modelData.icon && svcBtn.modelData.icon.length > 0
-                            source: svcBtn.modelData.icon || ""
+                            source: (svcBtn.modelData.icon && svcBtn.modelData.icon.length > 0)
+                                    ? backend.themedIcon(svcBtn.modelData.icon,
+                                                         (svcBtn.active || svcMouse.containsMouse) ? theme.accent : theme.foreground,
+                                                         theme.background)
+                                    : ""
                             sourceSize.width: 128
                             sourceSize.height: 72
                             fillMode: Image.PreserveAspectFit
                             smooth: true
-                            opacity: svcBtn.active || svcMouse.containsMouse ? 1.0 : 0.88
+                            opacity: svcBtn.active || svcMouse.containsMouse ? 1.0 : 0.78
                         }
 
                         Rectangle {
@@ -931,15 +972,15 @@ ApplicationWindow {
                             height: 26
                             radius: 7
                             visible: !(svcBtn.modelData.icon && svcBtn.modelData.icon.length > 0)
-                            color: svcBtn.active ? svcBtn.modelData.color : "transparent"
+                            color: svcBtn.active ? theme.accent : "transparent"
                             border.width: svcBtn.active ? 0 : 1
-                            border.color: svcBtn.modelData.color
+                            border.color: svcMouse.containsMouse ? theme.accent : theme.colors.selection
                             Label {
                                 anchors.centerIn: parent
                                 text: svcBtn.modelData.badge || "?"
                                 font.pixelSize: 11
                                 font.weight: Font.Bold
-                                color: svcBtn.active ? "#FFFFFF" : svcBtn.modelData.color
+                                color: svcBtn.active ? theme.accentForeground : (svcMouse.containsMouse ? theme.accent : theme.foreground)
                             }
                         }
 
@@ -1036,11 +1077,23 @@ ApplicationWindow {
                     Component.onCompleted: {
                         if (backend.currentUrl.length > 0)
                             mpv.loadUrl(backend.currentUrl)
+                        backend.notifyPlaybackState(true, mpv.paused, mpv.duration)
                     }
+                    onPausedChanged: backend.notifyPlaybackState(backend.playing, mpv.paused, mpv.duration)
                     onDurationChanged: {
+                        backend.notifyPlaybackState(backend.playing, mpv.paused, mpv.duration)
                         if (!win.resumeApplied && backend.currentResumePosition > 3 && mpv.duration > backend.currentResumePosition + 5) {
                             win.resumeApplied = true
                             mpv.seekAbsolute(backend.currentResumePosition)
+                        }
+                    }
+                    onPlaybackEnded: {
+                        const next = backend.nextVideo()
+                        if (next && next.url) {
+                            win.upNextVideo = next
+                            win.upNextCountdown = 5
+                            upNextTimer.restart()
+                            win.wakeOsd()
                         }
                     }
                     Connections {
@@ -1048,6 +1101,9 @@ ApplicationWindow {
                         function onCurrentVideoChanged() {
                             if (backend.playing && backend.currentUrl.length > 0) {
                                 win.resumeApplied = false
+                                win.upNextVideo = null
+                                win.upNextCountdown = 0
+                                upNextTimer.stop()
                                 mpv.loadUrl(backend.currentUrl)
                             }
                         }
@@ -1098,6 +1154,77 @@ ApplicationWindow {
                     color: "#FFFFFF"
                     font.pixelSize: 15
                     font.weight: Font.DemiBold
+                }
+            }
+        }
+
+        // Up Next 5-second autoplay card
+        Rectangle {
+            anchors.right: parent.right
+            anchors.bottom: parent.bottom
+            anchors.rightMargin: 28
+            anchors.bottomMargin: 124
+            width: 340
+            implicitHeight: upNextCol.implicitHeight + 28
+            radius: theme.radius > 0 ? Math.min(theme.radius + 2, 14) : 12
+            color: theme.background
+            border.width: 1
+            border.color: theme.accent
+            visible: win.upNextVideo !== null && win.upNextCountdown > 0
+            z: 15
+
+            ColumnLayout {
+                id: upNextCol
+                anchors.fill: parent
+                anchors.margins: 14
+                spacing: 8
+
+                Label {
+                    text: qsTr("Up Next in %1 s").arg(win.upNextCountdown)
+                    font.pixelSize: 11
+                    font.bold: true
+                    color: theme.accent
+                }
+
+                Label {
+                    text: win.upNextVideo ? (win.upNextVideo.title || "") : ""
+                    font.pixelSize: 14
+                    font.weight: Font.DemiBold
+                    maximumLineCount: 2
+                    wrapMode: Text.WordWrap
+                    elide: Text.ElideRight
+                    Layout.fillWidth: true
+                }
+
+                RowLayout {
+                    spacing: 8
+                    Button {
+                        id: upNextPlayBtn
+                        text: qsTr("▶  Play Now")
+                        highlighted: true
+                        contentItem: Label {
+                            text: upNextPlayBtn.text
+                            font: upNextPlayBtn.font
+                            color: theme.accentForeground
+                            horizontalAlignment: Text.AlignHCenter
+                            verticalAlignment: Text.AlignVCenter
+                        }
+                        onClicked: {
+                            upNextTimer.stop()
+                            win.upNextVideo = null
+                            win.upNextCountdown = 0
+                            backend.playNext()
+                        }
+                    }
+                    Button {
+                        text: qsTr("Cancel")
+                        flat: true
+                        onClicked: {
+                            upNextTimer.stop()
+                            win.upNextVideo = null
+                            win.upNextCountdown = 0
+                        }
+                    }
                 }
             }
         }
@@ -1394,7 +1521,11 @@ ApplicationWindow {
                             Image {
                                 anchors.fill: parent
                                 visible: svcRow.modelData.icon && svcRow.modelData.icon.length > 0
-                                source: svcRow.modelData.icon || ""
+                                source: (svcRow.modelData.icon && svcRow.modelData.icon.length > 0)
+                                        ? backend.themedIcon(svcRow.modelData.icon,
+                                                             svcRow.modelData.enabled === true ? theme.accent : theme.foreground,
+                                                             theme.background)
+                                        : ""
                                 sourceSize.width: 120
                                 sourceSize.height: 60
                                 fillMode: Image.PreserveAspectFit
@@ -1408,13 +1539,13 @@ ApplicationWindow {
                                 visible: !(svcRow.modelData.icon && svcRow.modelData.icon.length > 0)
                                 color: "transparent"
                                 border.width: 1
-                                border.color: svcRow.modelData.color
+                                border.color: svcRow.modelData.enabled === true ? theme.accent : theme.colors.selection
                                 Label {
                                     anchors.centerIn: parent
                                     text: svcRow.modelData.badge || "?"
                                     font.pixelSize: 10
                                     font.bold: true
-                                    color: svcRow.modelData.color
+                                    color: svcRow.modelData.enabled === true ? theme.accent : theme.foreground
                                 }
                             }
                         }

@@ -1,5 +1,6 @@
 #include "backend.h"
 
+#include <QColor>
 #include <QDesktopServices>
 #include <QDir>
 #include <QFile>
@@ -624,6 +625,79 @@ void Backend::launchNetflix() {
 
 void Backend::launchYouTubeWeb() {
     launchWebApp("youtube", "https://www.youtube.com");
+}
+
+void Backend::notifyPlaybackState(bool playing, bool paused, double durationSec) {
+    emit playbackStateReported(playing, paused, durationSec);
+}
+
+QVariantMap Backend::nextVideo() const {
+    if (m_results.isEmpty() || m_currentUrl.isEmpty())
+        return {};
+    for (int i = 0; i < m_results.size(); ++i) {
+        if (m_results.at(i).toMap().value("url").toString() == m_currentUrl) {
+            if (i + 1 < m_results.size())
+                return m_results.at(i + 1).toMap();
+            return {};
+        }
+    }
+    return {};
+}
+
+bool Backend::playNext() {
+    const QVariantMap next = nextVideo();
+    if (next.isEmpty())
+        return false;
+    playVideo(next.value("url").toString(), next.value("title").toString(),
+              next.value("channel").toString(), next.value("thumbnail").toString());
+    return true;
+}
+
+bool Backend::playPrevious() {
+    if (m_results.isEmpty() || m_currentUrl.isEmpty())
+        return false;
+    for (int i = 1; i < m_results.size(); ++i) {
+        if (m_results.at(i).toMap().value("url").toString() == m_currentUrl) {
+            const QVariantMap prev = m_results.at(i - 1).toMap();
+            playVideo(prev.value("url").toString(), prev.value("title").toString(),
+                      prev.value("channel").toString(), prev.value("thumbnail").toString());
+            return true;
+        }
+    }
+    return false;
+}
+
+QString Backend::themedIcon(const QString &qrcPath, const QString &primaryHex,
+                            const QString &secondaryHex) const {
+    if (qrcPath.isEmpty())
+        return {};
+    QString resourcePath = qrcPath;
+    if (resourcePath.startsWith("qrc:/"))
+        resourcePath.replace(0, 5, ":/");
+    QFile f(resourcePath);
+    if (!f.open(QIODevice::ReadOnly))
+        return qrcPath;
+
+    QString svg = QString::fromUtf8(f.readAll());
+    const QColor primary(primaryHex);
+    const QString pHex = primary.isValid() ? primary.name() : QStringLiteral("#ffffff");
+    const QString darkerHex = primary.isValid() ? primary.darker(135).name() : pHex;
+    const QColor secondary(secondaryHex);
+    const QString sHex = secondary.isValid() ? secondary.name() : QStringLiteral("#111111");
+
+    // Re-tint all official service SVGs into the active Omarchy theme palette.
+    svg.replace("#FF0000", pHex, Qt::CaseInsensitive);
+    svg.replace("#FFFFFF", sHex, Qt::CaseInsensitive);
+    svg.replace("#E50914", pHex, Qt::CaseInsensitive);
+    svg.replace("#B20710", darkerHex, Qt::CaseInsensitive);
+    svg.replace("#0779ff", pHex, Qt::CaseInsensitive);
+    svg.replace("#29A9FF", pHex, Qt::CaseInsensitive);
+    svg.replace("url(#radial-gradient)", pHex, Qt::CaseInsensitive);
+    svg.replace("#4A7BFF", pHex, Qt::CaseInsensitive);
+    svg.replace("#FF4C98", pHex, Qt::CaseInsensitive);
+    svg.replace("#000000", darkerHex, Qt::CaseInsensitive);
+
+    return QStringLiteral("data:image/svg+xml;base64,") + QString::fromLatin1(svg.toUtf8().toBase64());
 }
 
 QString Backend::formatTime(double seconds) const {

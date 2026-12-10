@@ -61,6 +61,12 @@ public:
                                const QString &channel = {}, const QString &thumbnail = {},
                                double resumeAt = 0.0);
     Q_INVOKABLE void recordProgress(double position, double duration);
+    Q_INVOKABLE void notifyPlaybackState(bool playing, bool paused, double durationSec = 0.0);
+    Q_INVOKABLE QVariantMap nextVideo() const;
+    Q_INVOKABLE bool playNext();
+    Q_INVOKABLE bool playPrevious();
+    Q_INVOKABLE QString themedIcon(const QString &qrcPath, const QString &primaryHex,
+                                   const QString &secondaryHex = {}) const;
     Q_INVOKABLE void stopPlayback();
     Q_INVOKABLE void clearResults();
     Q_INVOKABLE void launchNetflix();
@@ -81,6 +87,10 @@ signals:
     void currentVideoChanged();
     void statusMessageChanged();
     void siriRemoteChanged();
+    void playbackStateReported(bool playing, bool paused, double durationSec);
+    void mprisPlayPause();
+    void mprisStop();
+    void mprisSeek(double deltaSeconds);
 
 private:
     void setStatus(const QString &msg);

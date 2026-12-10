@@ -24,6 +24,7 @@
 #endif
 
 #include "backend.h"
+#include "mediacontrol.h"
 #include "mpvitem.h"
 #include "theme.h"
 #include "translator.h"
@@ -142,6 +143,14 @@ int main(int argc, char *argv[]) {
         && qEnvironmentVariable("QT_QPA_PLATFORM") != "offscreen") {
         syncThemedIcon(app, theme);
         QObject::connect(&theme, &Theme::changed, &app, [&app, &theme] { syncThemedIcon(app, theme); });
+
+        auto *mediaControl = new MediaControl(&backend, &app);
+        QObject::connect(&backend, &Backend::playbackStateReported, mediaControl, &MediaControl::setPlaybackState);
+        QObject::connect(mediaControl, &MediaControl::playPauseRequested, &backend, &Backend::mprisPlayPause);
+        QObject::connect(mediaControl, &MediaControl::stopRequested, &backend, &Backend::mprisStop);
+        QObject::connect(mediaControl, &MediaControl::seekRequested, &backend, &Backend::mprisSeek);
+        QObject::connect(mediaControl, &MediaControl::nextRequested, &backend, &Backend::playNext);
+        QObject::connect(mediaControl, &MediaControl::previousRequested, &backend, &Backend::playPrevious);
     }
 
     QQmlApplicationEngine engine;

@@ -254,6 +254,13 @@ private slots:
         reloaded.removeCustomService(customId);
         QCOMPARE(reloaded.services().size(), 7);
 
+        // Themed service icons re-tint official SVGs to the active Omarchy theme.
+        const QString tinted = backend.themedIcon("qrc:/icons/netflix.svg", "#7aa2f7", "#1a1b26");
+        QVERIFY(tinted.startsWith("data:image/svg+xml;base64,"));
+        const QByteArray decoded = QByteArray::fromBase64(tinted.mid(26).toLatin1());
+        QVERIFY(decoded.contains("#7aa2f7"));
+        QVERIFY(!decoded.contains("#E50914"));
+
         if (backend.webEngineAvailable()) {
             backend.openService("netflix");
             QCOMPARE(backend.activeServiceId(), QString("netflix"));
