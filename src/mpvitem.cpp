@@ -1,0 +1,281 @@
+#include "mpvitem.h"
+
+#include <QFile>
+#include <QOpenGLContext>
+#include <QOpenGLFramebufferObject>
+#include <QQuickWindow>
+#include <QSysInfo>
+#include <QTextStream>
+#include <clocale>
+#include <mpv/render_gl.h>
+
+namespace {
+
+int totalRamMb() {
+    QFile f("/proc/meminfo");
+    if (!f.open(QIODevice::ReadOnly | QIODevice::Text))
+        return 0;
+    QTextStream in(&f);
+    while (!in.atEnd()) {
+        const QString line = in.readLine();
+        if (line.startsWith("MemTotal:")) {
+            const QStringList parts = line.simplified().split(' ');
+            if (parts.size() >= 2)
+                return parts[1].toInt() / 1024;
+        }
+    }
+    return 0;
+}
+
+void *getProcAddress(void * /*ctx*/, const char *name) {
+    QOpenGLContext *glctx = QOpenGLContext::currentContext();
+    if (!glctx)
+        return nullptr;
+    return reinterpret_cast<void *>(glctx->getProcAddress(QByteArray(name)));
+}
+
+} // namespace
+
+class MpvRenderer : public QQuickFramebufferObject::Renderer {
+public:
+    explicit MpvRenderer(MpvItem *item) : m_item(item) {}
+
+    ~MpvRenderer() override {
+        if (m_mpvGl) {
+            mpv_render_context_set_update_callback(m_mpvGl, nullptr, nullptr);
+            mpv_render_context_free(m_mpvGl);
+            m_mpvGl = nullptr;
+        }
+    }
+
+    QOpenGLFramebufferObject *createFramebufferObject(const QSize &size) override {
+        if (!m_mpvGl && m_item && m_item->mpvHandle()) {
+            mpv_opengl_init_params glInit{getProcAddress, nullptr};
+            mpv_render_param params[] = {
+                {MPV_RENDER_PARAM_API_TYPE, const_cast<char *>(MPV_RENDER_API_TYPE_OPENGL)},
+                {MPV_RENDER_PARAM_OPENGL_INIT_PARAMS, &glInit},
+                {MPV_RENDER_PARAM_INVALID, nullptr},
+            };
+            if (mpv_render_context_create(&m_mpvGl, m_item->mpvHandle(), params) >= 0) {
+                mpv_render_context_set_update_callback(m_mpvGl, &MpvRenderer::onUpdate, m_item);
+            }
+        }
+        return QQuickFramebufferObject::Renderer::createFramebufferObject(size);
+    }
+
+    void render() override {
+        if (!m_mpvGl || !m_item)
+            return;
+        auto *fbo = framebufferObject();
+        if (!fbo)
+            return;
+
+        mpv_opengl_fbo mpvFbo{
+            static_cast<int>(fbo->handle()),
+            fbo->width(),
+            fbo->height(),
+            0,
+        };
+        int flipY = 0;
+        mpv_render_param params[] = {
+            {MPV_RENDER_PARAM_OPENGL_FBO, &mpvFbo},
+            {MPV_RENDER_PARAM_FLIP_Y, &flipY},
+            {MPV_RENDER_PARAM_INVALID, nullptr},
+        };
+        mpv_render_context_render(m_mpvGl, params);
+    }
+
+private:
+    static void onUpdate(void *ctx) {
+        auto *item = static_cast<MpvItem *>(ctx);
+        QMetaObject::invokeMethod(item, "update", Qt::QueuedConnection);
+    }
+
+    MpvItem *m_item = nullptr;
+    mpv_render_context *m_mpvGl = nullptr;
+};
+
+MpvItem::MpvItem(QQuickItem *parent) : QQuickFramebufferObject(parent) {
+    setMirrorVertically(true);
+    std::setlocale(LC_NUMERIC, "C");
+
+    m_mpv = mpv_create();
+    if (!m_mpv)
+        return;
+
+    mpv_set_option_string(m_mpv, "terminal", "no");
+    mpv_set_option_string(m_mpv, "vo", "libmpv");
+    mpv_set_option_string(m_mpv, "hwdec", "auto-safe");
+    mpv_set_option_string(m_mpv, "ytdl", "yes");
+    mpv_set_option_string(m_mpv, "script-opts", "ytdl_hook-ytdl_path=yt-dlp");
+    mpv_set_option_string(m_mpv, "keep-open", "no");
+
+    const int ram = totalRamMb();
+    const bool lowRam = (ram > 0 && ram <= 2500);
+    const int maxH = (QSysInfo::currentCpuArchitecture() == "arm64" && lowRam) ? 720 : 1080;
+    const QByteArray fmt = QString("bestvideo[height<=%1]+bestaudio/best[height<=%1]/best").arg(maxH).toUtf8();
+    mpv_set_option_string(m_mpv, "ytdl-format", fmt.constData());
+    if (lowRam) {
+        mpv_set_option_string(m_mpv, "demuxer-max-bytes", "32M");
+        mpv_set_option_string(m_mpv, "demuxer-max-back-bytes", "8M");
+    }
+
+    if (mpv_initialize(m_mpv) < 0) {
+        mpv_destroy(m_mpv);
+        m_mpv = nullptr;
+        return;
+    }
+
+    mpv_observe_property(m_mpv, 0, "pause", MPV_FORMAT_FLAG);
+    mpv_observe_property(m_mpv, 0, "paused-for-cache", MPV_FORMAT_FLAG);
+    mpv_observe_property(m_mpv, 0, "time-pos", MPV_FORMAT_DOUBLE);
+    mpv_observe_property(m_mpv, 0, "duration", MPV_FORMAT_DOUBLE);
+    mpv_observe_property(m_mpv, 0, "volume", MPV_FORMAT_DOUBLE);
+    mpv_observe_property(m_mpv, 0, "media-title", MPV_FORMAT_STRING);
+
+    connect(this, &MpvItem::mpvEventsReady, this, &MpvItem::onMpvEvents, Qt::QueuedConnection);
+    mpv_set_wakeup_callback(m_mpv, &MpvItem::onWakeup, this);
+}
+
+MpvItem::~MpvItem() {
+    if (m_mpv) {
+        mpv_set_wakeup_callback(m_mpv, nullptr, nullptr);
+        mpv_terminate_destroy(m_mpv);
+        m_mpv = nullptr;
+    }
+}
+
+QQuickFramebufferObject::Renderer *MpvItem::createRenderer() const {
+    return new MpvRenderer(const_cast<MpvItem *>(this));
+}
+
+void MpvItem::onWakeup(void *ctx) {
+    auto *self = static_cast<MpvItem *>(ctx);
+    emit self->mpvEventsReady();
+}
+
+void MpvItem::onMpvEvents() {
+    if (!m_mpv)
+        return;
+    while (true) {
+        mpv_event *ev = mpv_wait_event(m_mpv, 0);
+        if (!ev || ev->event_id == MPV_EVENT_NONE)
+            break;
+
+        if (ev->event_id == MPV_EVENT_PROPERTY_CHANGE) {
+            auto *prop = static_cast<mpv_event_property *>(ev->data);
+            if (!prop || !prop->data)
+                continue;
+            const QByteArray name(prop->name);
+            if (name == "pause" && prop->format == MPV_FORMAT_FLAG) {
+                const bool v = *static_cast<int *>(prop->data) != 0;
+                if (v != m_paused) {
+                    m_paused = v;
+                    emit pausedChanged();
+                }
+            } else if (name == "paused-for-cache" && prop->format == MPV_FORMAT_FLAG) {
+                const bool v = *static_cast<int *>(prop->data) != 0;
+                if (v != m_buffering) {
+                    m_buffering = v;
+                    emit bufferingChanged();
+                }
+            } else if (name == "time-pos" && prop->format == MPV_FORMAT_DOUBLE) {
+                const double v = *static_cast<double *>(prop->data);
+                if (qAbs(v - m_position) >= 0.25) {
+                    m_position = v;
+                    emit positionChanged();
+                }
+            } else if (name == "duration" && prop->format == MPV_FORMAT_DOUBLE) {
+                const double v = *static_cast<double *>(prop->data);
+                if (v != m_duration) {
+                    m_duration = v;
+                    emit durationChanged();
+                }
+            } else if (name == "volume" && prop->format == MPV_FORMAT_DOUBLE) {
+                const int v = qRound(*static_cast<double *>(prop->data));
+                if (v != m_volume) {
+                    m_volume = v;
+                    emit volumeChanged();
+                }
+            } else if (name == "media-title" && prop->format == MPV_FORMAT_STRING) {
+                const QString v = QString::fromUtf8(*static_cast<char **>(prop->data));
+                if (v != m_mediaTitle) {
+                    m_mediaTitle = v;
+                    emit mediaTitleChanged();
+                }
+            }
+        } else if (ev->event_id == MPV_EVENT_START_FILE) {
+            if (!m_buffering) {
+                m_buffering = true;
+                emit bufferingChanged();
+            }
+        } else if (ev->event_id == MPV_EVENT_FILE_LOADED) {
+            if (m_buffering) {
+                m_buffering = false;
+                emit bufferingChanged();
+            }
+        } else if (ev->event_id == MPV_EVENT_END_FILE) {
+            auto *ef = static_cast<mpv_event_end_file *>(ev->data);
+            m_buffering = false;
+            emit bufferingChanged();
+            if (ef && ef->reason == MPV_END_FILE_REASON_ERROR) {
+                emit playbackError(QString::fromUtf8(mpv_error_string(ef->error)));
+            } else if (ef && ef->reason == MPV_END_FILE_REASON_EOF) {
+                emit playbackEnded();
+            }
+        }
+    }
+}
+
+void MpvItem::loadUrl(const QString &url) {
+    if (!m_mpv || url.isEmpty())
+        return;
+    m_buffering = true;
+    emit bufferingChanged();
+    m_position = 0.0;
+    m_duration = 0.0;
+    emit positionChanged();
+    emit durationChanged();
+    const QByteArray u = url.toUtf8();
+    const char *args[] = {"loadfile", u.constData(), "replace", nullptr};
+    mpv_command_async(m_mpv, 0, args);
+}
+
+void MpvItem::stop() {
+    if (!m_mpv)
+        return;
+    const char *args[] = {"stop", nullptr};
+    mpv_command_async(m_mpv, 0, args);
+    m_buffering = false;
+    emit bufferingChanged();
+}
+
+void MpvItem::togglePause() {
+    if (!m_mpv)
+        return;
+    const char *args[] = {"cycle", "pause", nullptr};
+    mpv_command_async(m_mpv, 0, args);
+}
+
+void MpvItem::seekRelative(double seconds) {
+    if (!m_mpv)
+        return;
+    const QByteArray s = QByteArray::number(seconds, 'f', 1);
+    const char *args[] = {"seek", s.constData(), "relative", nullptr};
+    mpv_command_async(m_mpv, 0, args);
+}
+
+void MpvItem::seekAbsolute(double seconds) {
+    if (!m_mpv)
+        return;
+    const QByteArray s = QByteArray::number(seconds, 'f', 1);
+    const char *args[] = {"seek", s.constData(), "absolute", nullptr};
+    mpv_command_async(m_mpv, 0, args);
+}
+
+void MpvItem::setVolume(int vol) {
+    if (!m_mpv)
+        return;
+    double v = qBound(0, vol, 130);
+    mpv_set_property_async(m_mpv, 0, "volume", MPV_FORMAT_DOUBLE, &v);
+}

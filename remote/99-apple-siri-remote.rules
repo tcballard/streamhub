@@ -1,0 +1,4 @@
+# Allow logged-in users to read Apple Siri Remote hidraw (BLE 004C:026D & USB 05AC:026D) and emit /dev/uinput events
+KERNEL=="hidraw*", ATTRS{idVendor}=="05ac", ATTRS{idProduct}=="026d", MODE="0660", TAG+="uaccess"
+KERNEL=="hidraw*", ENV{HID_ID}=="0005:0000004C:0000026D", MODE="0660", TAG+="uaccess"
+KERNEL=="uinput", MODE="0660", GROUP="input", TAG+="uaccess"

@@ -1,0 +1,64 @@
+#pragma once
+
+#include <QQuickFramebufferObject>
+#include <QString>
+#include <mpv/client.h>
+
+class MpvRenderer;
+
+class MpvItem : public QQuickFramebufferObject {
+    Q_OBJECT
+    Q_PROPERTY(bool paused READ paused NOTIFY pausedChanged)
+    Q_PROPERTY(bool buffering READ buffering NOTIFY bufferingChanged)
+    Q_PROPERTY(double position READ position NOTIFY positionChanged)
+    Q_PROPERTY(double duration READ duration NOTIFY durationChanged)
+    Q_PROPERTY(int volume READ volume NOTIFY volumeChanged)
+    Q_PROPERTY(QString mediaTitle READ mediaTitle NOTIFY mediaTitleChanged)
+
+public:
+    explicit MpvItem(QQuickItem *parent = nullptr);
+    ~MpvItem() override;
+
+    Renderer *createRenderer() const override;
+
+    bool paused() const { return m_paused; }
+    bool buffering() const { return m_buffering; }
+    double position() const { return m_position; }
+    double duration() const { return m_duration; }
+    int volume() const { return m_volume; }
+    QString mediaTitle() const { return m_mediaTitle; }
+
+    mpv_handle *mpvHandle() const { return m_mpv; }
+
+    Q_INVOKABLE void loadUrl(const QString &url);
+    Q_INVOKABLE void stop();
+    Q_INVOKABLE void togglePause();
+    Q_INVOKABLE void seekRelative(double seconds);
+    Q_INVOKABLE void seekAbsolute(double seconds);
+    Q_INVOKABLE void setVolume(int vol);
+
+signals:
+    void pausedChanged();
+    void bufferingChanged();
+    void positionChanged();
+    void durationChanged();
+    void volumeChanged();
+    void mediaTitleChanged();
+    void playbackError(const QString &message);
+    void playbackEnded();
+    void mpvEventsReady();
+
+private slots:
+    void onMpvEvents();
+
+private:
+    static void onWakeup(void *ctx);
+
+    mpv_handle *m_mpv = nullptr;
+    bool m_paused = false;
+    bool m_buffering = false;
+    double m_position = 0.0;
+    double m_duration = 0.0;
+    int m_volume = 100;
+    QString m_mediaTitle;
+};

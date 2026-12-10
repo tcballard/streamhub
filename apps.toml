@@ -1,0 +1,22 @@
+# Bundled streaming apps for omarchy-streaming.
+# Copy to ~/.config/omarchy-streaming/apps.toml to customize or add more apps.
+
+[[apps]]
+id = "youtube"
+name = "YouTube"
+subtitle = "Fast search & hardware mpv playback"
+badge = "MPV"
+accent_key = "red"
+mode = "mpv-search"
+url = "https://www.youtube.com"
+search_prefix = "ytsearch"
+
+[[apps]]
+id = "netflix"
+name = "Netflix"
+subtitle = "Frameless DRM webapp (Kodi/Widevine on aarch64)"
+badge = "DRM"
+accent_key = "orange"
+mode = "webapp"
+url = "https://www.netflix.com"
+aarch64_fallback = "kodi"
