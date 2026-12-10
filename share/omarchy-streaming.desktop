@@ -1,6 +1,6 @@
 [Desktop Entry]
 Type=Application
-Name=Omarchy Streaming
+Name=Stream
 Comment=One line on what it does
 Exec=omarchy-streaming %f
 Icon=omarchy-streaming

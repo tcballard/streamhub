@@ -11,7 +11,7 @@ ApplicationWindow {
     minimumWidth: 760
     minimumHeight: 520
     visible: true
-    title: "Omarchy Streaming"
+    title: "Stream"
     color: theme.background
 
     Material.theme: theme.light ? Material.Light : Material.Dark
@@ -445,7 +445,7 @@ ApplicationWindow {
                             Label {
                                 text: win.featuredVideo
                                       ? win.featuredVideo.title
-                                      : qsTr("Omarchy Streaming")
+                                      : qsTr("Stream")
                                 font.pixelSize: 26
                                 font.weight: Font.Bold
                                 maximumLineCount: 2
