@@ -594,6 +594,20 @@ void Backend::openService(const QString &id) {
     }
 }
 
+void Backend::openYouTubeWeb() {
+    if (m_webEngineAvailable) {
+        if (m_playing)
+            stopPlayback();
+        m_activeServiceId = QStringLiteral("youtube");
+        m_activeServiceName = QStringLiteral("YouTube");
+        m_activeWebUrl = QStringLiteral("https://www.youtube.com");
+        emit activeServiceChanged();
+        setStatus(tr("Streaming %1").arg(QStringLiteral("YouTube")));
+    } else {
+        launchWebApp("youtube", "https://www.youtube.com");
+    }
+}
+
 void Backend::closeWebService() {
     if (m_activeServiceId == "youtube" && m_activeWebUrl.isEmpty())
         return;

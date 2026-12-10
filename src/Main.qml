@@ -951,7 +951,7 @@ ApplicationWindow {
                             cursorShape: Qt.PointingHandCursor
                             onClicked: (mouse) => {
                                 if (svcBtn.modelData.id === "youtube" && mouse.button === Qt.RightButton)
-                                    backend.launchYouTubeWeb()
+                                    backend.openYouTubeWeb()
                                 else
                                     backend.openService(svcBtn.modelData.id)
                             }
@@ -1435,6 +1435,16 @@ ApplicationWindow {
                                 opacity: 0.55
                                 elide: Text.ElideRight
                                 Layout.fillWidth: true
+                            }
+                        }
+
+                        Button {
+                            visible: svcRow.modelData.id === "youtube"
+                            text: qsTr("Sign in")
+                            flat: true
+                            onClicked: {
+                                servicesModal.close()
+                                backend.openYouTubeWeb()
                             }
                         }
 

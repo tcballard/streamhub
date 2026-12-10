@@ -52,6 +52,7 @@ public:
     Q_INVOKABLE void searchYouTube(const QString &query);
     Q_INVOKABLE void loadCategory(const QString &category);
     Q_INVOKABLE void openService(const QString &id);
+    Q_INVOKABLE void openYouTubeWeb();
     Q_INVOKABLE void closeWebService();
     Q_INVOKABLE void toggleService(const QString &id);
     Q_INVOKABLE bool addCustomService(const QString &name, const QString &url, const QString &color = {});
