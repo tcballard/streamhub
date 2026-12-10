@@ -1,15 +1,20 @@
 // omarchy-streaming — one line on what it does.
 
 #include <QDir>
+#include <QFile>
 #include <QFileInfo>
 #include <QGuiApplication>
 #include <QIcon>
 #include <QKeySequence>
+#include <QPainter>
+#include <QPixmap>
 #include <QQmlApplicationEngine>
 #include <QQmlContext>
 #include <QQuickStyle>
 #include <QQuickWindow>
 #include <QSGRendererInterface>
+#include <QStandardPaths>
+#include <QSvgRenderer>
 #include <QTimer>
 #include <QUrl>
 #include <clocale>
@@ -63,6 +68,51 @@ void configureWebEngineEnvironment() {
 }
 #endif
 
+QByteArray renderThemedIconSvg(const Theme &theme) {
+    QFile tmpl(":/omarchy-streaming.svg");
+    if (!tmpl.open(QIODevice::ReadOnly))
+        return {};
+    QString svg = QString::fromUtf8(tmpl.readAll());
+    const QColor bg = theme.background();
+    const QColor border = theme.colors().value("selection").value<QColor>();
+    const QColor accent = theme.accent();
+    const QColor cyan = theme.colors().value("cyan").value<QColor>();
+    const QColor accent2 = cyan.isValid() ? cyan : accent.lighter(120);
+    const QColor shadow = theme.light() ? bg.darker(125) : bg.darker(150);
+
+    svg.replace("#1a1b26", bg.name());
+    svg.replace("#3b4261", border.isValid() ? border.name() : bg.lighter(140).name());
+    svg.replace("#414868", border.isValid() ? border.name() : bg.lighter(150).name());
+    svg.replace("#0e0f17", shadow.name());
+    svg.replace("#7aa2f7", accent.name());
+    svg.replace("#7dcfff", accent2.name());
+    svg.replace("#bb9af7", accent.name());
+    return svg.toUtf8();
+}
+
+void syncThemedIcon(QGuiApplication &app, const Theme &theme) {
+    const QByteArray svg = renderThemedIconSvg(theme);
+    if (svg.isEmpty())
+        return;
+
+    const QString iconPath = QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation)
+                             + "/icons/hicolor/scalable/apps/omarchy-streaming.svg";
+    if (QDir().mkpath(QFileInfo(iconPath).absolutePath())) {
+        QFile out(iconPath);
+        if (out.open(QIODevice::WriteOnly | QIODevice::Truncate))
+            out.write(svg);
+    }
+
+    QSvgRenderer renderer(svg);
+    if (renderer.isValid()) {
+        QPixmap pm(128, 128);
+        pm.fill(Qt::transparent);
+        QPainter painter(&pm);
+        renderer.render(&painter);
+        app.setWindowIcon(QIcon(pm));
+    }
+}
+
 } // namespace
 
 int main(int argc, char *argv[]) {
@@ -100,6 +150,11 @@ int main(int argc, char *argv[]) {
 
     Theme theme;
     Backend backend;
+    if (qEnvironmentVariableIsEmpty("OMARCHY_LOOK_SCREENSHOT")
+        && qEnvironmentVariable("QT_QPA_PLATFORM") != "offscreen") {
+        syncThemedIcon(app, theme);
+        QObject::connect(&theme, &Theme::changed, &app, [&app, &theme] { syncThemedIcon(app, theme); });
+    }
 
     QQmlApplicationEngine engine;
     QObject::connect(&translator, &Translator::changed, &engine, &QQmlEngine::retranslate);
