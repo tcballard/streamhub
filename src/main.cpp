@@ -73,20 +73,8 @@ QByteArray renderThemedIconSvg(const Theme &theme) {
     if (!tmpl.open(QIODevice::ReadOnly))
         return {};
     QString svg = QString::fromUtf8(tmpl.readAll());
-    const QColor bg = theme.background();
-    const QColor border = theme.colors().value("selection").value<QColor>();
-    const QColor accent = theme.accent();
-    const QColor cyan = theme.colors().value("cyan").value<QColor>();
-    const QColor accent2 = cyan.isValid() ? cyan : accent.lighter(120);
-    const QColor shadow = theme.light() ? bg.darker(125) : bg.darker(150);
-
-    svg.replace("#1a1b26", bg.name());
-    svg.replace("#3b4261", border.isValid() ? border.name() : bg.lighter(140).name());
-    svg.replace("#414868", border.isValid() ? border.name() : bg.lighter(150).name());
-    svg.replace("#0e0f17", shadow.name());
-    svg.replace("#7aa2f7", accent.name());
-    svg.replace("#7dcfff", accent2.name());
-    svg.replace("#bb9af7", accent.name());
+    svg.replace("#f2f2f2", theme.foreground().name());
+    svg.replace("#7ba7f7", theme.accent().name());
     return svg.toUtf8();
 }
 

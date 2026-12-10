@@ -1,26 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512">
   <title>Omarchy Streaming</title>
-  <desc>A widescreen display seen from the front, in Omarchy colors: dark bezel with a hard shadow, a bright blue-to-cyan screen, a play triangle, and a minimal stand.</desc>
-  <defs>
-    <linearGradient id="screen" x1="0" y1="0" x2="1" y2="1">
-      <stop stop-color="#7aa2f7"/>
-      <stop offset="1" stop-color="#7dcfff"/>
-    </linearGradient>
-  </defs>
-  <g transform="translate(256 256) scale(1.16) translate(-256 -256)">
-    <!-- Stand base + shadow -->
-    <rect x="184" y="380" width="144" height="18" rx="9" fill="#0e0f17" transform="translate(0 7)"/>
-    <rect x="236" y="346" width="40" height="40" rx="8" fill="#1a1b26" stroke="#3b4261" stroke-width="3"/>
-    <rect x="184" y="380" width="144" height="18" rx="9" fill="#414868"/>
-    <!-- Display body; one hard shadow, matching Omacut/Omacalc -->
-    <rect x="64" y="114" width="384" height="240" rx="22" fill="#0e0f17" transform="translate(0 9)"/>
-    <rect x="64" y="114" width="384" height="240" rx="22" fill="#1a1b26" stroke="#3b4261" stroke-width="3"/>
-    <!-- Glowing screen -->
-    <rect x="86" y="136" width="340" height="196" rx="14" fill="url(#screen)"/>
-    <!-- Subtle inner highlight + play mark with hard shadow -->
-    <path d="M224 190 L224 278 L304 234 Z" fill="#0e0f17" opacity=".28" transform="translate(0 6)"/>
-    <path d="M224 190 L224 278 L304 234 Z" fill="#1a1b26"/>
-    <!-- Subtle status dot -->
-    <circle cx="256" cy="343" r="4" fill="#bb9af7"/>
-  </g>
+  <desc>An accent play triangle inside a clean ring, matching Monologue's minimal geometry.</desc>
+  <circle cx="256" cy="256" r="226" fill="none" stroke="#f2f2f2" stroke-width="28"/>
+  <path d="M210 162 L354 256 L210 350 Z" fill="#7ba7f7" stroke="#7ba7f7" stroke-width="22" stroke-linejoin="round"/>
 </svg>
