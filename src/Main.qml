@@ -289,14 +289,14 @@ ApplicationWindow {
 
                         Image {
                             anchors.centerIn: parent
-                            width: 32
-                            height: 32
+                            width: 42
+                            height: 24
                             source: svcBtn.modelData.icon
-                            sourceSize.width: 64
-                            sourceSize.height: 64
+                            sourceSize.width: 128
+                            sourceSize.height: 72
                             fillMode: Image.PreserveAspectFit
                             smooth: true
-                            opacity: svcBtn.active || svcMouse.containsMouse ? 1.0 : 0.85
+                            opacity: svcBtn.active || svcMouse.containsMouse ? 1.0 : 0.88
                         }
 
                         MouseArea {
@@ -515,18 +515,19 @@ ApplicationWindow {
                             RowLayout {
                                 id: bannerSvcRow
                                 anchors.centerIn: parent
-                                spacing: 6
+                                spacing: 0
                                 Image {
-                                    Layout.preferredWidth: 18
-                                    Layout.preferredHeight: 18
+                                    Layout.preferredWidth: bannerSvc.modelData.id === "netflix" ? 20 : 54
+                                    Layout.preferredHeight: 20
                                     source: bannerSvc.modelData.icon
-                                    sourceSize.width: 36
-                                    sourceSize.height: 36
+                                    sourceSize.width: 140
+                                    sourceSize.height: 52
                                     fillMode: Image.PreserveAspectFit
                                     smooth: true
                                 }
                                 Label {
-                                    text: bannerSvc.modelData.name
+                                    visible: bannerSvc.modelData.id === "netflix"
+                                    text: " " + bannerSvc.modelData.name
                                     font.pixelSize: 12
                                     font.weight: Font.Medium
                                     color: theme.foreground
