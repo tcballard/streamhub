@@ -587,6 +587,15 @@ private slots:
         QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
         QCoreApplication::removeTranslator(&translator);
     }
+
+    void classifyFormFactorDetectsHostDevices() {
+        QCOMPARE(Backend::classifyFormFactor("Apple TV HD (j42d)", 0, "", false), QString("tv"));
+        QCOMPARE(Backend::classifyFormFactor("XPS 13 9315", 10, "tv", false), QString("tv"));
+        QCOMPARE(Backend::classifyFormFactor("XPS 13 9315", 10, "", true), QString("tv"));
+        QCOMPARE(Backend::classifyFormFactor("Apple iPad mini 4", 0, "", false), QString("tablet"));
+        QCOMPARE(Backend::classifyFormFactor("Apple iPhone 7", 0, "", false), QString("phone"));
+        QCOMPARE(Backend::classifyFormFactor("XPS 13 9315", 10, "desktop", false), QString("desktop"));
+    }
 };
 
 QTEST_MAIN(OmarchyStreamingTests)

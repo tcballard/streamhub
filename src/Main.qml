@@ -21,7 +21,7 @@ ApplicationWindow {
     Material.foreground: theme.foreground
 
     readonly property bool rightToLeft: Qt.application.layoutDirection === Qt.RightToLeft
-    readonly property bool compact: win.width < 640
+    readonly property bool compact: win.width < 640 || backend.formFactor === "phone"
     readonly property bool typing: searchField.activeFocus || backend.activeWebUrl.length > 0 || servicesModal.opened || controlCenter.opened
     property string focusZone: "grid"
     property int railIndex: 0

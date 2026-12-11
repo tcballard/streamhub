@@ -62,7 +62,39 @@ QString formatDurationSec(double sec, const QString &zeroLabel = QStringLiteral(
     return QString("%1:%2").arg(m).arg(s, 2, 10, QChar('0'));
 }
 
+QString readTrimmedTextFile(const QString &path) {
+    QFile f(path);
+    if (!f.open(QIODevice::ReadOnly))
+        return {};
+    QByteArray raw = f.read(256);
+    raw.replace('\0', ' ');
+    return QString::fromUtf8(raw).simplified();
+}
+
 } // namespace
+
+QString Backend::classifyFormFactor(const QString &deviceModel, int chassisType,
+                                    const QString &makaseMode, bool siriRemote) {
+    const QString overrideFf = qEnvironmentVariable("STREAMHUB_FORM_FACTOR").trimmed().toLower();
+    if (overrideFf == "tv" || overrideFf == "tablet" || overrideFf == "phone" || overrideFf == "desktop")
+        return overrideFf;
+
+    const QString m = deviceModel.toLower();
+    if (makaseMode == QStringLiteral("tv") || siriRemote
+        || m.contains("apple tv") || m.contains("appletv")
+        || m.contains("j42d") || m.contains("j105") || m.contains("j305") || m.contains("j255")) {
+        return QStringLiteral("tv");
+    }
+    if (m.contains("iphone") || m.contains("pinephone") || m.contains("librem 5")
+        || m.contains("fairphone") || m.contains("oneplus") || m.contains("pixel")
+        || chassisType == 11) {
+        return QStringLiteral("phone");
+    }
+    if (m.contains("ipad") || chassisType == 30 || chassisType == 31 || chassisType == 32) {
+        return QStringLiteral("tablet");
+    }
+    return QStringLiteral("desktop");
+}
 
 Backend::Backend(QObject *parent, const QString &historyPath)
     : QObject(parent),
@@ -102,13 +134,28 @@ Backend::Backend(QObject *parent, const QString &historyPath)
     const int ram = readTotalRamMb();
     const bool lowRam = (ram > 0 && ram <= 2500);
     const bool lowRamArm = (arch == "arm64" && lowRam);
-    m_maxHeight = lowRamArm ? 720 : 1080;
-    m_hwLabel = QString("%1 · %2p · C++ · libmpv").arg(arch).arg(m_maxHeight);
+
+    m_siriRemoteConnected = detectSiriRemote();
+    m_deviceModel = readTrimmedTextFile(QStringLiteral("/proc/device-tree/model"));
+    if (m_deviceModel.isEmpty())
+        m_deviceModel = readTrimmedTextFile(QStringLiteral("/sys/class/dmi/id/product_name"));
+    const int chassisType = readTrimmedTextFile(QStringLiteral("/sys/class/dmi/id/chassis_type")).toInt();
+    m_formFactor = classifyFormFactor(m_deviceModel, chassisType, m_makaseMode, m_siriRemoteConnected);
+
+    m_maxHeight = (lowRamArm || m_formFactor == "phone") ? 720 : 1080;
 #ifdef OMARCHY_HAS_WEBENGINE
     m_webEngineAvailable = !lowRamArm;
 #else
     m_webEngineAvailable = false;
 #endif
+    const QString webBackend = m_webEngineAvailable
+                                   ? QStringLiteral("WebEngine")
+                                   : (!QStandardPaths::findExecutable("streamhub-wpe").isEmpty()
+                                          || QFileInfo::exists(QCoreApplication::applicationDirPath() + "/streamhub-wpe")
+                                          ? QStringLiteral("WPE")
+                                          : QStringLiteral("External"));
+    const QString shortModel = m_deviceModel.isEmpty() ? arch : m_deviceModel;
+    m_hwLabel = QString("%1 · %2 · %3p · %4").arg(shortModel, m_formFactor).arg(m_maxHeight).arg(webBackend);
 
     auto addService = [&](const QString &id, const QString &name, const QString &icon,
                           const QString &badge, const QString &color, const QString &url,
@@ -148,7 +195,6 @@ Backend::Backend(QObject *parent, const QString &historyPath)
     }
     rebuildEnabledServices();
 
-    m_siriRemoteConnected = detectSiriRemote();
     m_statusMessage = tr("Press / to search YouTube or pick an app below");
     loadHistory();
     loadFeedCache();

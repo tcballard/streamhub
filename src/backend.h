@@ -40,6 +40,8 @@ class Backend : public QObject {
     Q_PROPERTY(QString streamError READ streamError NOTIFY streamErrorChanged)
     Q_PROPERTY(bool resolvingStream READ resolvingStream NOTIFY resolvingStreamChanged)
     Q_PROPERTY(QString hwLabel READ hwLabel CONSTANT)
+    Q_PROPERTY(QString deviceModel READ deviceModel CONSTANT)
+    Q_PROPERTY(QString formFactor READ formFactor CONSTANT)
     Q_PROPERTY(bool siriRemoteConnected READ siriRemoteConnected NOTIFY siriRemoteChanged)
     Q_PROPERTY(bool tvMode READ tvMode WRITE setTvMode NOTIFY tvModeChanged)
     Q_PROPERTY(QString makaseMode READ makaseMode NOTIFY makaseModeChanged)
@@ -77,6 +79,10 @@ public:
     QString streamError() const { return m_streamError; }
     bool resolvingStream() const { return m_resolvingStream; }
     QString hwLabel() const { return m_hwLabel; }
+    QString deviceModel() const { return m_deviceModel; }
+    QString formFactor() const { return m_formFactor; }
+    static QString classifyFormFactor(const QString &deviceModel, int chassisType,
+                                      const QString &makaseMode, bool siriRemote);
     bool siriRemoteConnected() const { return m_siriRemoteConnected; }
     bool tvMode() const { return m_tvMode; }
     QString makaseMode() const { return m_makaseMode; }
@@ -223,6 +229,8 @@ private:
     QString m_streamError;
     bool m_resolvingStream = false;
     QString m_hwLabel;
+    QString m_deviceModel;
+    QString m_formFactor = QStringLiteral("desktop");
     bool m_siriRemoteConnected = false;
     bool m_tvMode = false;
     QString m_makaseMode;

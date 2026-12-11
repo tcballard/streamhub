@@ -161,7 +161,7 @@ int main(int argc, char *argv[]) {
     Backend backend;
     const QStringList cliArgs = app.arguments();
     if (cliArgs.contains("--tv") || cliArgs.contains("--fullscreen")
-        || backend.makaseMode() == QStringLiteral("tv")) {
+        || backend.formFactor() == QStringLiteral("tv")) {
         backend.setTvMode(true);
     }
     if (qEnvironmentVariableIsEmpty("OMARCHY_LOOK_SCREENSHOT")
