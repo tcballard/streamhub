@@ -8,11 +8,13 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QNetworkRequest>
 #include <QRegularExpression>
 #include <QStandardPaths>
 #include <QSysInfo>
 #include <QTextStream>
 #include <QUrl>
+#include <QUrlQuery>
 #include <QVariantMap>
 
 namespace {
@@ -61,6 +63,7 @@ QString formatDurationSec(double sec, const QString &zeroLabel = QStringLiteral(
 
 Backend::Backend(QObject *parent, const QString &historyPath)
     : QObject(parent),
+      m_nam(new QNetworkAccessManager(this)),
       m_historyPath(historyPath.isEmpty()
                         ? QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation)
                               + "/omarchy-streaming/history.json"
@@ -68,7 +71,11 @@ Backend::Backend(QObject *parent, const QString &historyPath)
       m_servicesPath(historyPath.isEmpty()
                          ? QStandardPaths::writableLocation(QStandardPaths::GenericConfigLocation)
                                + "/omarchy-streaming/services.json"
-                         : QFileInfo(historyPath).dir().filePath("services.json")) {
+                         : QFileInfo(historyPath).dir().filePath("services.json")),
+      m_feedCachePath(historyPath.isEmpty()
+                          ? QStandardPaths::writableLocation(QStandardPaths::CacheLocation)
+                                + "/feeds.json"
+                          : QFileInfo(historyPath).dir().filePath("feeds.json")) {
     const QString arch = QSysInfo::currentCpuArchitecture();
     const int ram = readTotalRamMb();
     const bool lowRam = (ram > 0 && ram <= 2500);
@@ -122,9 +129,15 @@ Backend::Backend(QObject *parent, const QString &historyPath)
     m_siriRemoteConnected = detectSiriRemote();
     m_statusMessage = tr("Press / to search YouTube or pick an app below");
     loadHistory();
+    loadFeedCache();
 }
 
 Backend::~Backend() {
+    if (m_searchReply) {
+        m_searchReply->disconnect(this);
+        m_searchReply->abort();
+        m_searchReply->deleteLater();
+    }
     if (m_searchProc) {
         m_searchProc->disconnect(this);
         if (m_searchProc->state() != QProcess::NotRunning) {
@@ -165,13 +178,112 @@ void Backend::setCookieBrowser(const QString &spec) {
     saveServices();
 }
 
-void Backend::startYtDlpFeed(const QString &target, const QString &label, int limit) {
+void Backend::loadFeedCache() {
+    QFile f(m_feedCachePath);
+    if (!f.open(QIODevice::ReadOnly))
+        return;
+    const QJsonDocument doc = QJsonDocument::fromJson(f.readAll());
+    if (!doc.isObject())
+        return;
+    const QJsonObject obj = doc.object();
+    for (auto it = obj.begin(); it != obj.end(); ++it) {
+        if (!it.value().isArray())
+            continue;
+        QVariantList list;
+        for (const QJsonValue &v : it.value().toArray())
+            if (v.isObject())
+                list.append(v.toObject().toVariantMap());
+        if (!list.isEmpty())
+            m_feedCache.insert(it.key(), list);
+    }
+}
+
+void Backend::saveFeedCache() const {
+    if (m_feedCachePath.isEmpty())
+        return;
+    QDir().mkpath(QFileInfo(m_feedCachePath).absolutePath());
+    QJsonObject obj;
+    for (auto it = m_feedCache.cbegin(); it != m_feedCache.cend(); ++it) {
+        QJsonArray arr;
+        for (const QVariant &v : it.value())
+            arr.append(QJsonObject::fromVariantMap(v.toMap()));
+        obj.insert(it.key(), arr);
+    }
+    QFile f(m_feedCachePath);
+    if (f.open(QIODevice::WriteOnly | QIODevice::Truncate))
+        f.write(QJsonDocument(obj).toJson(QJsonDocument::Compact));
+}
+
+void Backend::startFastSearch(const QString &query, const QString &cacheKey) {
+    if (m_searchReply) {
+        m_searchReply->disconnect(this);
+        m_searchReply->abort();
+        m_searchReply->deleteLater();
+        m_searchReply = nullptr;
+    }
+    if (m_searchProc) {
+        m_searchProc->disconnect(this);
+        if (m_searchProc->state() != QProcess::NotRunning) {
+            m_searchProc->kill();
+            m_searchProc->waitForFinished(200);
+        }
+        m_searchProc->deleteLater();
+        m_searchProc = nullptr;
+    }
+
+    m_pendingQuery = query;
+    m_pendingCacheKey = cacheKey;
+    m_searching = true;
+    emit searchingChanged();
+    setStatus(tr("Loading %1...").arg(query));
+
+    QUrl url("https://www.youtube.com/results");
+    QUrlQuery q;
+    q.addQueryItem("search_query", query);
+    url.setQuery(q);
+
+    QNetworkRequest req(url);
+    req.setRawHeader("User-Agent",
+                     "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36");
+    req.setRawHeader("Accept-Language", "en-US,en;q=0.9");
+    req.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
+
+    m_searchReply = m_nam->get(req);
+    connect(m_searchReply, &QNetworkReply::finished, this, [this, query, cacheKey] {
+        QNetworkReply *reply = m_searchReply;
+        m_searchReply = nullptr;
+        if (!reply)
+            return;
+        const QByteArray body = reply->readAll();
+        const bool ok = (reply->error() == QNetworkReply::NoError);
+        reply->deleteLater();
+
+        if (ok && parseYouTubeHtml(body, query)) {
+            m_searching = false;
+            emit searchingChanged();
+            return;
+        }
+        // Fallback to yt-dlp (without cookies so public search stays fast).
+        startYtDlpFeed(QString("ytsearch12:%1").arg(query), query, 12, false, cacheKey);
+    });
+}
+
+void Backend::startYtDlpFeed(const QString &target, const QString &label, int limit,
+                             bool useCookies, const QString &cacheKey) {
     const QString ytdlp = QStandardPaths::findExecutable("yt-dlp");
     if (ytdlp.isEmpty()) {
+        m_searching = false;
+        emit searchingChanged();
         setStatus(tr("yt-dlp is not installed"));
         return;
     }
 
+    if (m_searchReply) {
+        m_searchReply->disconnect(this);
+        m_searchReply->abort();
+        m_searchReply->deleteLater();
+        m_searchReply = nullptr;
+    }
     if (m_searchProc) {
         m_searchProc->disconnect(this);
         if (m_searchProc->state() != QProcess::NotRunning) {
@@ -183,6 +295,7 @@ void Backend::startYtDlpFeed(const QString &target, const QString &label, int li
     }
 
     m_pendingQuery = label;
+    m_pendingCacheKey = cacheKey;
     m_searching = true;
     emit searchingChanged();
     setStatus(tr("Loading %1...").arg(label));
@@ -209,7 +322,7 @@ void Backend::startYtDlpFeed(const QString &target, const QString &label, int li
         "--playlist-end",
         QString::number(limit),
     };
-    if (!m_cookieBrowser.isEmpty()) {
+    if (useCookies && !m_cookieBrowser.isEmpty()) {
         args << "--cookies-from-browser" << m_cookieBrowser;
     }
     args << target;
@@ -220,7 +333,7 @@ void Backend::searchYouTube(const QString &query) {
     const QString trimmed = query.trimmed();
     if (trimmed.isEmpty())
         return;
-    startYtDlpFeed(QString("ytsearch12:%1").arg(trimmed), trimmed, 12);
+    startFastSearch(trimmed);
 }
 
 void Backend::loadCategory(const QString &category) {
@@ -231,16 +344,23 @@ void Backend::loadCategory(const QString &category) {
         m_activeCategory = cat;
         emit activeCategoryChanged();
     }
+
+    const QString cacheKey = cat + (m_cookieBrowser.isEmpty() ? "" : (":" + m_cookieBrowser));
+    if (m_feedCache.contains(cacheKey) && !m_feedCache.value(cacheKey).isEmpty()) {
+        m_results = m_feedCache.value(cacheKey);
+        emit resultsChanged();
+    }
+
     if (cat == "Home" && !m_cookieBrowser.isEmpty()) {
-        startYtDlpFeed(QStringLiteral(":ytrec"), tr("Home"), 16);
+        startYtDlpFeed(QStringLiteral(":ytrec"), tr("Home"), 16, true, cacheKey);
         return;
     }
     if (cat == "Subscriptions" && !m_cookieBrowser.isEmpty()) {
-        startYtDlpFeed(QStringLiteral(":ytsubs"), tr("Subscriptions"), 16);
+        startYtDlpFeed(QStringLiteral(":ytsubs"), tr("Subscriptions"), 16, true, cacheKey);
         return;
     }
     if (cat == "Watch Later" && !m_cookieBrowser.isEmpty()) {
-        startYtDlpFeed(QStringLiteral(":ytwatchlater"), tr("Watch Later"), 16);
+        startYtDlpFeed(QStringLiteral(":ytwatchlater"), tr("Watch Later"), 16, true, cacheKey);
         return;
     }
     QString query = cat;
@@ -256,7 +376,116 @@ void Backend::loadCategory(const QString &category) {
         query = "world news live highlights";
     else if (cat == "Science")
         query = "space science documentary 4k";
-    searchYouTube(query);
+    startFastSearch(query, cacheKey);
+}
+
+bool Backend::parseYouTubeHtml(const QByteArray &html, const QString &query) {
+    Q_UNUSED(query);
+    const QByteArray marker = "var ytInitialData = ";
+    qsizetype pos = html.indexOf(marker);
+    if (pos < 0)
+        return false;
+    pos += marker.size();
+
+    // Find the balanced JSON object end without stopping on semicolons inside strings.
+    qsizetype end = -1;
+    int depth = 0;
+    bool inStr = false;
+    bool esc = false;
+    for (qsizetype i = pos; i < html.size(); ++i) {
+        const char c = html[i];
+        if (inStr) {
+            if (esc) {
+                esc = false;
+            } else if (c == '\\') {
+                esc = true;
+            } else if (c == '"') {
+                inStr = false;
+            }
+            continue;
+        }
+        if (c == '"') {
+            inStr = true;
+        } else if (c == '{') {
+            ++depth;
+        } else if (c == '}') {
+            if (--depth == 0) {
+                end = i + 1;
+                break;
+            }
+        }
+    }
+    if (end <= pos)
+        return false;
+
+    const QJsonDocument doc = QJsonDocument::fromJson(html.mid(pos, end - pos));
+    if (!doc.isObject())
+        return false;
+
+    auto readText = [](const QJsonObject &obj) -> QString {
+        if (obj.contains("simpleText"))
+            return obj.value("simpleText").toString();
+        const QJsonArray runs = obj.value("runs").toArray();
+        QString out;
+        for (const QJsonValue &r : runs)
+            out += r.toObject().value("text").toString();
+        return out;
+    };
+
+    QVariantList list;
+    const QJsonArray sections = doc.object()
+                                    .value("contents").toObject()
+                                    .value("twoColumnSearchResultsRenderer").toObject()
+                                    .value("primaryContents").toObject()
+                                    .value("sectionListRenderer").toObject()
+                                    .value("contents").toArray();
+    for (const QJsonValue &secVal : sections) {
+        const QJsonArray items = secVal.toObject()
+                                     .value("itemSectionRenderer").toObject()
+                                     .value("contents").toArray();
+        for (const QJsonValue &itVal : items) {
+            const QJsonObject vr = itVal.toObject().value("videoRenderer").toObject();
+            const QString id = vr.value("videoId").toString();
+            if (id.isEmpty())
+                continue;
+            const QString title = readText(vr.value("title").toObject());
+            QString channel = readText(vr.value("ownerText").toObject());
+            if (channel.isEmpty())
+                channel = readText(vr.value("longBylineText").toObject());
+            QString duration = readText(vr.value("lengthText").toObject());
+            if (duration.isEmpty())
+                duration = QStringLiteral("LIVE");
+            QString views = readText(vr.value("shortViewCountText").toObject());
+            if (views.isEmpty())
+                views = readText(vr.value("viewCountText").toObject());
+
+            QVariantMap item;
+            item.insert("id", id);
+            item.insert("title", title.isEmpty() ? tr("Untitled") : title);
+            item.insert("channel", channel);
+            item.insert("duration", duration);
+            item.insert("views", views);
+            item.insert("thumbnail", QString("https://i.ytimg.com/vi/%1/hqdefault.jpg").arg(id));
+            item.insert("url", QString("https://www.youtube.com/watch?v=%1").arg(id));
+            list.append(item);
+            if (list.size() >= 16)
+                break;
+        }
+        if (list.size() >= 16)
+            break;
+    }
+
+    if (list.isEmpty())
+        return false;
+
+    m_results = list;
+    if (!m_pendingCacheKey.isEmpty()) {
+        m_feedCache.insert(m_pendingCacheKey, list);
+        saveFeedCache();
+    }
+    emit resultsChanged();
+    setStatus(tr("%Ln videos found", "", m_results.size()));
+    return true;
 }
 
 bool Backend::parseSearchJson(const QByteArray &json, const QString &query) {
@@ -304,6 +533,10 @@ bool Backend::parseSearchJson(const QByteArray &json, const QString &query) {
     }
 
     m_results = list;
+    if (!m_pendingCacheKey.isEmpty() && !list.isEmpty()) {
+        m_feedCache.insert(m_pendingCacheKey, list);
+        saveFeedCache();
+    }
     emit resultsChanged();
     if (m_results.isEmpty()) {
         setStatus(tr("No videos found for \"%1\"").arg(query));

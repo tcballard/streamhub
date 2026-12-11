@@ -1,5 +1,8 @@
 #pragma once
 
+#include <QHash>
+#include <QNetworkAccessManager>
+#include <QNetworkReply>
 #include <QObject>
 #include <QProcess>
 #include <QString>
@@ -76,8 +79,9 @@ public:
     Q_INVOKABLE void launchYouTubeWeb();
     Q_INVOKABLE QString formatTime(double seconds) const;
 
-    // Test helper: parse raw yt-dlp JSON output directly without spawning yt-dlp.
+    // Test helpers: parse raw yt-dlp JSON or YouTube HTML directly without network.
     bool parseSearchJson(const QByteArray &json, const QString &query);
+    bool parseYouTubeHtml(const QByteArray &html, const QString &query);
 
 signals:
     void resultsChanged();
@@ -98,22 +102,31 @@ signals:
 
 private:
     void setStatus(const QString &msg);
-    void startYtDlpFeed(const QString &target, const QString &label, int limit = 16);
+    void startFastSearch(const QString &query, const QString &cacheKey = {});
+    void startYtDlpFeed(const QString &target, const QString &label, int limit = 16,
+                        bool useCookies = true, const QString &cacheKey = {});
     void launchWebApp(const QString &id, const QString &url);
     bool detectSiriRemote() const;
     void loadHistory();
     void saveHistory() const;
     void loadServices();
     void saveServices() const;
+    void loadFeedCache();
+    void saveFeedCache() const;
     void rebuildEnabledServices();
 
+    QNetworkAccessManager *m_nam = nullptr;
+    QNetworkReply *m_searchReply = nullptr;
     QProcess *m_searchProc = nullptr;
     QString m_historyPath;
     QString m_servicesPath;
+    QString m_feedCachePath;
     QString m_pendingQuery;
+    QString m_pendingCacheKey;
     QString m_activeCategory;
     QString m_cookieBrowser;
     bool m_cookieBrowserExplicit = false;
+    QHash<QString, QVariantList> m_feedCache;
     QVariantList m_results;
     QVariantList m_history;
     QVariantList m_allServices;

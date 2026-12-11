@@ -198,6 +198,24 @@ private slots:
         QCOMPARE(second.value("url").toString(), QString("https://www.youtube.com/watch?v=abc12345678"));
 
         QVERIFY(!backend.parseSearchJson("not json", "bad"));
+
+        // Native C++ ytInitialData HTML search parser (used for sub-second search).
+        const QByteArray sampleHtml =
+            "<script>var ytInitialData = {\"contents\":{\"twoColumnSearchResultsRenderer\":{"
+            "\"primaryContents\":{\"sectionListRenderer\":{\"contents\":[{\"itemSectionRenderer\":{"
+            "\"contents\":[{\"videoRenderer\":{\"videoId\":\"xyz98765432\","
+            "\"title\":{\"runs\":[{\"text\":\"Fast Native Search\"}]},"
+            "\"ownerText\":{\"runs\":[{\"text\":\"Omarchy\"}]},"
+            "\"lengthText\":{\"simpleText\":\"8:15\"},"
+            "\"shortViewCountText\":{\"simpleText\":\"99K views\"}}}]}}]}}}}};</script>";
+        QVERIFY(backend.parseYouTubeHtml(sampleHtml, "fast"));
+        QCOMPARE(backend.results().size(), 1);
+        const QVariantMap fastItem = backend.results().first().toMap();
+        QCOMPARE(fastItem.value("title").toString(), QString("Fast Native Search"));
+        QCOMPARE(fastItem.value("channel").toString(), QString("Omarchy"));
+        QCOMPARE(fastItem.value("duration").toString(), QString("8:15"));
+        QCOMPARE(fastItem.value("views").toString(), QString("99K views"));
+        QCOMPARE(fastItem.value("url").toString(), QString("https://www.youtube.com/watch?v=xyz98765432"));
     }
 
     void playAndStopPlaybackUpdateState() {

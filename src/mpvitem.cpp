@@ -112,10 +112,20 @@ MpvItem::MpvItem(QQuickItem *parent) : QQuickFramebufferObject(parent) {
 
     const int ram = totalRamMb();
     const bool lowRam = (ram > 0 && ram <= 2500);
-    const int maxH = (QSysInfo::currentCpuArchitecture() == "arm64" && lowRam) ? 720 : 1080;
+    const bool lowRamArm = (QSysInfo::currentCpuArchitecture() == "arm64" && lowRam);
+    const int maxH = lowRamArm ? 720 : 1080;
     const QByteArray fmt = QString("bestvideo[height<=%1]+bestaudio/best[height<=%1]/best").arg(maxH).toUtf8();
     mpv_set_option_string(m_mpv, "ytdl-format", fmt.constData());
-    if (lowRam) {
+    mpv_set_option_string(m_mpv, "cache", "yes");
+    if (lowRamArm) {
+        mpv_set_option_string(m_mpv, "profile", "fast");
+        mpv_set_option_string(m_mpv, "scale", "bilinear");
+        mpv_set_option_string(m_mpv, "dscale", "bilinear");
+        mpv_set_option_string(m_mpv, "cscale", "bilinear");
+        mpv_set_option_string(m_mpv, "framedrop", "vo");
+        mpv_set_option_string(m_mpv, "demuxer-max-bytes", "24M");
+        mpv_set_option_string(m_mpv, "demuxer-max-back-bytes", "8M");
+    } else if (lowRam) {
         mpv_set_option_string(m_mpv, "demuxer-max-bytes", "32M");
         mpv_set_option_string(m_mpv, "demuxer-max-back-bytes", "8M");
     }

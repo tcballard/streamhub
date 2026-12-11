@@ -6,10 +6,13 @@
 #include <QGuiApplication>
 #include <QIcon>
 #include <QKeySequence>
+#include <QNetworkAccessManager>
+#include <QNetworkDiskCache>
 #include <QPainter>
 #include <QPixmap>
 #include <QQmlApplicationEngine>
 #include <QQmlContext>
+#include <QQmlNetworkAccessManagerFactory>
 #include <QQuickStyle>
 #include <QQuickWindow>
 #include <QSGRendererInterface>
@@ -102,6 +105,20 @@ void syncThemedIcon(QGuiApplication &app, const Theme &theme) {
     }
 }
 
+class CachingNetworkFactory : public QQmlNetworkAccessManagerFactory {
+public:
+    QNetworkAccessManager *create(QObject *parent) override {
+        auto *nam = new QNetworkAccessManager(parent);
+        auto *cache = new QNetworkDiskCache(nam);
+        const QString dir = QStandardPaths::writableLocation(QStandardPaths::CacheLocation) + "/thumbs";
+        QDir().mkpath(dir);
+        cache->setCacheDirectory(dir);
+        cache->setMaximumCacheSize(64LL * 1024 * 1024);
+        nam->setCache(cache);
+        return nam;
+    }
+};
+
 } // namespace
 
 int main(int argc, char *argv[]) {
@@ -154,6 +171,8 @@ int main(int argc, char *argv[]) {
     }
 
     QQmlApplicationEngine engine;
+    CachingNetworkFactory networkFactory;
+    engine.setNetworkAccessManagerFactory(&networkFactory);
     QObject::connect(&translator, &Translator::changed, &engine, &QQmlEngine::retranslate);
     engine.rootContext()->setContextProperty("translator", &translator);
     engine.rootContext()->setContextProperty("theme", &theme);
