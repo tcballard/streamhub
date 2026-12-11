@@ -2,6 +2,7 @@
 #include "innertube.h"
 
 #include <QColor>
+#include <QCoreApplication>
 #include <QDesktopServices>
 #include <QDir>
 #include <QFile>
@@ -1114,6 +1115,28 @@ void Backend::clearResults() {
 }
 
 void Backend::launchWebApp(const QString &id, const QString &url) {
+    // 1. Prefer lightweight native Wayland WPE WebKit (~180 MB RAM, zero browser chrome,
+    //    ideal for 2 GB aarch64 devices like Apple TV HD / iPad mini 4).
+    QString wpe = QCoreApplication::applicationDirPath() + "/streamhub-wpe";
+    if (!QFileInfo::exists(wpe) || !QFileInfo(wpe).isExecutable())
+        wpe = QStandardPaths::findExecutable("streamhub-wpe");
+    if (!wpe.isEmpty()) {
+        QStringList args;
+        if (m_tvMode || QSysInfo::currentCpuArchitecture() == "arm64")
+            args << "--fullscreen";
+        args << "--title" << QString("StreamHub — %1").arg(id) << url;
+        QProcess::startDetached(wpe, args);
+        setStatus(tr("Launched %1").arg(id));
+        return;
+    }
+
+    const QString cog = QStandardPaths::findExecutable("cog");
+    if (!cog.isEmpty()) {
+        QProcess::startDetached(cog, {"--platform=wl", "--bg-color=#000000", url});
+        setStatus(tr("Launched %1").arg(id));
+        return;
+    }
+
     if (QSysInfo::currentCpuArchitecture() == "arm64" && id == "netflix") {
         const QString kodi = QStandardPaths::findExecutable("kodi");
         if (!kodi.isEmpty()) {
@@ -1134,7 +1157,7 @@ void Backend::launchWebApp(const QString &id, const QString &url) {
                                    + "/omarchy-streaming/profiles/" + id;
         QDir().mkpath(profileDir);
 
-        QProcess::startDetached(browser, {
+        QStringList args = {
             QString("--app=%1").arg(url),
             QString("--user-data-dir=%1").arg(profileDir),
             QString("--class=omarchy-stream-%1").arg(id),
@@ -1142,7 +1165,13 @@ void Backend::launchWebApp(const QString &id, const QString &url) {
             "--enable-features=VaapiVideoDecodeLinuxGL,UseOzonePlatform",
             "--no-first-run",
             "--no-default-browser-check",
-        });
+        };
+        if (m_tvMode || QSysInfo::currentCpuArchitecture() == "arm64") {
+            args << "--kiosk"
+                 << "--renderer-process-limit=1"
+                 << "--js-flags=--max-old-space-size=256";
+        }
+        QProcess::startDetached(browser, args);
         setStatus(tr("Launched %1").arg(id));
         return;
     }

@@ -16,6 +16,7 @@ pkg_check_modules(MPV REQUIRED IMPORTED_TARGET mpv)
 pkg_check_modules(SQLITE3 REQUIRED IMPORTED_TARGET sqlite3)
 pkg_check_modules(OPENSSL REQUIRED IMPORTED_TARGET openssl)
 pkg_check_modules(LIBSECRET QUIET IMPORTED_TARGET libsecret-1)
+pkg_check_modules(WPEWEBKIT QUIET IMPORTED_TARGET wpe-webkit-2.0 wpe-platform-2.0)
 
 # Everything but main.cpp, shared by the app and the tests, so each source
 # compiles once and a new file in src/ needs no line here.
@@ -42,6 +43,12 @@ target_link_libraries(streamhub PRIVATE streamhub_core)
 add_executable(streamhub-siri-remote remote/siri_remote_daemon.cpp)
 target_compile_options(streamhub-siri-remote PRIVATE -Wall -Wextra)
 
+if(TARGET PkgConfig::WPEWEBKIT)
+  add_executable(streamhub-wpe wpe/streamhub_wpe.cpp)
+  target_link_libraries(streamhub-wpe PRIVATE PkgConfig::WPEWEBKIT)
+  target_compile_options(streamhub-wpe PRIVATE -Wall -Wextra)
+endif()
+
 # The tests load the real Main.qml, so they carry the resources too.
 enable_testing()
 add_executable(streamhub_tests tests/streamhub_tests.cpp src/resources.qrc)
@@ -53,6 +60,9 @@ set_tests_properties(streamhub_tests PROPERTIES ENVIRONMENT QT_QPA_PLATFORM=offs
 # before it is packaged; a package installs the same files under /usr.
 include(GNUInstallDirs)
 install(TARGETS streamhub streamhub-siri-remote RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
+if(TARGET streamhub-wpe)
+  install(TARGETS streamhub-wpe RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
+endif()
 install(FILES share/streamhub.desktop DESTINATION ${CMAKE_INSTALL_DATADIR}/applications)
 install(FILES share/streamhub.svg DESTINATION ${CMAKE_INSTALL_DATADIR}/icons/hicolor/scalable/apps)
 install(FILES LICENSE DESTINATION ${CMAKE_INSTALL_DATADIR}/licenses/streamhub)
