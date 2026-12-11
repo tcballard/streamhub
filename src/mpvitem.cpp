@@ -245,8 +245,21 @@ void MpvItem::loadDirectStream(const QString &videoUrl, const QString &audioUrl)
     emit positionChanged();
     emit durationChanged();
 
+    // Set audio-files via MPV_FORMAT_NODE_ARRAY so commas inside YouTube URLs
+    // (e.g. sparams=expire,ei,ip,...) are never split into bogus URLs.
     const QByteArray a = audioUrl.toUtf8();
-    mpv_set_option_string(m_mpv, "audio-file", a.isEmpty() ? "" : a.constData());
+    mpv_node audioItem{};
+    audioItem.format = MPV_FORMAT_STRING;
+    audioItem.u.string = const_cast<char *>(a.constData());
+
+    mpv_node_list audioList{};
+    audioList.num = a.isEmpty() ? 0 : 1;
+    audioList.values = a.isEmpty() ? nullptr : &audioItem;
+
+    mpv_node audioProp{};
+    audioProp.format = MPV_FORMAT_NODE_ARRAY;
+    audioProp.u.list = &audioList;
+    mpv_set_property(m_mpv, "audio-files", MPV_FORMAT_NODE, &audioProp);
 
     const QByteArray v = videoUrl.toUtf8();
     const char *args[] = {"loadfile", v.constData(), "replace", nullptr};
