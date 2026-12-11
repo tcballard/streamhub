@@ -26,6 +26,12 @@ class Backend : public QObject {
     Q_PROPERTY(QString currentUrl READ currentUrl NOTIFY currentVideoChanged)
     Q_PROPERTY(QString currentVideoStreamUrl READ currentVideoStreamUrl NOTIFY streamReady)
     Q_PROPERTY(QString currentAudioStreamUrl READ currentAudioStreamUrl NOTIFY streamReady)
+    Q_PROPERTY(QString currentCaptionUrl READ currentCaptionUrl NOTIFY streamReady)
+    Q_PROPERTY(int currentQuality READ currentQuality NOTIFY streamReady)
+    Q_PROPERTY(QVariantList availableQualities READ availableQualities NOTIFY streamReady)
+    Q_PROPERTY(int preferredQuality READ preferredQuality WRITE setPreferredQuality NOTIFY preferredQualityChanged)
+    Q_PROPERTY(bool sponsorBlockEnabled READ sponsorBlockEnabled WRITE setSponsorBlockEnabled NOTIFY sponsorBlockChanged)
+    Q_PROPERTY(QVariantList sponsorSegments READ sponsorSegments NOTIFY sponsorSegmentsChanged)
     Q_PROPERTY(QString currentTitle READ currentTitle NOTIFY currentVideoChanged)
     Q_PROPERTY(QString currentChannel READ currentChannel NOTIFY currentVideoChanged)
     Q_PROPERTY(double currentResumePosition READ currentResumePosition NOTIFY currentVideoChanged)
@@ -55,6 +61,12 @@ public:
     QString currentUrl() const { return m_currentUrl; }
     QString currentVideoStreamUrl() const { return m_currentVideoStreamUrl; }
     QString currentAudioStreamUrl() const { return m_currentAudioStreamUrl; }
+    QString currentCaptionUrl() const { return m_currentCaptionUrl; }
+    int currentQuality() const { return m_currentQuality; }
+    QVariantList availableQualities() const { return m_availableQualities; }
+    int preferredQuality() const { return m_preferredQuality; }
+    bool sponsorBlockEnabled() const { return m_sponsorBlockEnabled; }
+    QVariantList sponsorSegments() const { return m_sponsorSegments; }
     QString currentTitle() const { return m_currentTitle; }
     QString currentChannel() const { return m_currentChannel; }
     double currentResumePosition() const { return m_currentResumePosition; }
@@ -77,6 +89,10 @@ public:
     Q_INVOKABLE void playVideo(const QString &url, const QString &title,
                                const QString &channel = {}, const QString &thumbnail = {},
                                double resumeAt = 0.0);
+    Q_INVOKABLE void preResolveVideo(const QString &url);
+    Q_INVOKABLE void setPreferredQuality(int height, double currentPosition = 0.0);
+    Q_INVOKABLE void setSponsorBlockEnabled(bool on);
+    Q_INVOKABLE void launchBluetoothSettings();
     Q_INVOKABLE void recordProgress(double position, double duration);
     Q_INVOKABLE void notifyPlaybackState(bool playing, bool paused, double durationSec = 0.0);
     Q_INVOKABLE QVariantMap nextVideo() const;
@@ -108,7 +124,10 @@ signals:
     void searchingChanged();
     void playingChanged();
     void currentVideoChanged();
-    void streamReady(const QString &videoUrl, const QString &audioUrl);
+    void streamReady(const QString &videoUrl, const QString &audioUrl, const QString &captionUrl);
+    void preferredQualityChanged();
+    void sponsorBlockChanged();
+    void sponsorSegmentsChanged();
     void statusMessageChanged();
     void siriRemoteChanged();
     void tvModeChanged();
@@ -124,6 +143,8 @@ private:
     void startFastSearch(const QString &query, const QString &cacheKey = {});
     void startBrowseFeed(const QString &browseId, const QString &label, const QString &cacheKey = {});
     void resolveCurrentVideoStream(const QString &url);
+    void applyResolvedPlayerJson(const QByteArray &json);
+    void fetchSponsorSegments(const QString &videoId);
     const YouTubeAuth &ensureYouTubeAuth();
     void launchWebApp(const QString &id, const QString &url);
     bool detectSiriRemote() const;
@@ -138,6 +159,8 @@ private:
     QNetworkAccessManager *m_nam = nullptr;
     QNetworkReply *m_searchReply = nullptr;
     QNetworkReply *m_resolveReply = nullptr;
+    QNetworkReply *m_preResolveReply = nullptr;
+    QNetworkReply *m_sponsorReply = nullptr;
     QString m_historyPath;
     QString m_servicesPath;
     QString m_feedCachePath;
@@ -149,6 +172,11 @@ private:
     bool m_authLoaded = false;
     YouTubeAuth m_youtubeAuth;
     int m_maxHeight = 1080;
+    int m_preferredQuality = 0; // 0 = Auto (device maxHeight)
+    bool m_sponsorBlockEnabled = true;
+    QHash<QString, QByteArray> m_playerJsonCache;
+    QStringList m_playerCacheOrder;
+    QVariantList m_sponsorSegments;
     QHash<QString, QVariantList> m_feedCache;
     QVariantList m_results;
     QVariantList m_history;
@@ -163,6 +191,9 @@ private:
     QString m_currentUrl;
     QString m_currentVideoStreamUrl;
     QString m_currentAudioStreamUrl;
+    QString m_currentCaptionUrl;
+    int m_currentQuality = 0;
+    QVariantList m_availableQualities;
     QString m_currentTitle;
     QString m_currentChannel;
     QString m_currentThumbnail;

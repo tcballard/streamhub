@@ -8,8 +8,8 @@ ApplicationWindow {
     id: win
     width: 1280
     height: 760
-    minimumWidth: 760
-    minimumHeight: 520
+    minimumWidth: 360
+    minimumHeight: 420
     visible: true
     visibility: backend.tvMode ? Window.FullScreen : Window.AutomaticVisibility
     title: "Stream"
@@ -21,6 +21,7 @@ ApplicationWindow {
     Material.foreground: theme.foreground
 
     readonly property bool rightToLeft: Qt.application.layoutDirection === Qt.RightToLeft
+    readonly property bool compact: win.width < 640
     readonly property bool typing: searchField.activeFocus || backend.activeWebUrl.length > 0 || servicesModal.opened || controlCenter.opened
     property string focusZone: "grid"
     property int railIndex: 0
@@ -29,6 +30,7 @@ ApplicationWindow {
     property int selectedIndex: -1
     property bool cursorHidden: false
     property bool osdVisible: true
+    property double lastSponsorSkipEnd: -1
     property bool muted: false
     property real savedVolume: 100
     property bool resumeApplied: false
@@ -112,6 +114,34 @@ ApplicationWindow {
                 backend.recordProgress(playerLoader.item.position, playerLoader.item.duration)
             }
         }
+    }
+
+    Timer {
+        id: preResolveTimer
+        interval: 400
+        repeat: false
+        onTriggered: {
+            if (!backend.playing && win.featuredVideo && win.featuredVideo.url) {
+                backend.preResolveVideo(win.featuredVideo.url)
+            }
+        }
+    }
+
+    onSelectedIndexChanged: {
+        if (!backend.playing && selectedIndex >= 0)
+            preResolveTimer.restart()
+    }
+
+    function cycleQuality() {
+        const list = backend.availableQualities
+        if (!list || list.length <= 1)
+            return
+        let idx = list.indexOf(backend.currentQuality)
+        const nextH = list[(idx + 1) % list.length]
+        const pos = playerLoader.item ? playerLoader.item.position : 0
+        backend.setPreferredQuality(nextH, pos)
+        win.showHud(nextH + "p")
+        win.wakeOsd()
     }
 
     Timer {
@@ -324,6 +354,17 @@ ApplicationWindow {
         onActivated: win.stepSpeed(1)
     }
     Shortcut {
+        sequence: "S"
+        enabled: !win.typing && backend.playing
+        onActivated: {
+            if (playerLoader.item) {
+                playerLoader.item.toggleSubtitles()
+                win.showHud(playerLoader.item.subtitlesEnabled ? qsTr("Captions On") : qsTr("Captions Off"))
+                win.wakeOsd()
+            }
+        }
+    }
+    Shortcut {
         sequence: "C"
         enabled: !win.typing
         onActivated: controlCenter.opened ? controlCenter.close() : win.openControlCenter()
@@ -476,13 +517,14 @@ ApplicationWindow {
         visible: !backend.playing
         focus: !backend.playing
 
-        // ── Content Stage (tracks sidebar width smoothly, zero overlap) ──
+        // ── Content Stage (tracks sidebar width on wide, bottom bar on compact) ──
         Item {
             anchors.top: parent.top
             anchors.bottom: parent.bottom
             anchors.right: parent.right
             anchors.left: parent.left
-            anchors.leftMargin: navRail.visible ? navRail.width : 0
+            anchors.leftMargin: (!win.compact && navRail.visible) ? navRail.width : 0
+            anchors.bottomMargin: (win.compact && navRail.visible) ? 56 : 0
 
             // ── Full-Bleed Embedded Web Service (Zero Browser Chrome) ──────
             Loader {
@@ -882,7 +924,7 @@ ApplicationWindow {
                         anchors.fill: parent
                         clip: true
                         model: backend.results
-                        cellWidth: Math.floor(width / Math.max(2, Math.floor(width / 290)))
+                        cellWidth: Math.floor(width / (win.compact ? 1 : Math.max(2, Math.floor(width / 290))))
                         cellHeight: Math.round((cellWidth - 16) * 9 / 16) + 72
 
                         delegate: Item {
@@ -1106,14 +1148,16 @@ ApplicationWindow {
             }
         }
 
-        // ── Static Left TV / Touch Navigation Rail ─────────────────────────
+        // ── Static Left TV / Touch Navigation Rail (bottom bar on compact < 640px) ──
         Rectangle {
             id: navRail
             z: 20
-            anchors.top: parent.top
+            anchors.top: win.compact ? undefined : parent.top
             anchors.bottom: parent.bottom
             anchors.left: parent.left
-            width: 72
+            anchors.right: win.compact ? parent.right : undefined
+            width: win.compact ? parent.width : 72
+            height: win.compact ? 56 : parent.height
             visible: !(backend.activeWebUrl.length > 0 && win.visibility === Window.FullScreen)
             color: theme.colors.lighter_background || theme.background
 
@@ -1356,8 +1400,24 @@ ApplicationWindow {
                     anchors.fill: parent
                     Component.onCompleted: {
                         if (backend.currentVideoStreamUrl.length > 0)
-                            mpv.loadDirectStream(backend.currentVideoStreamUrl, backend.currentAudioStreamUrl)
+                            mpv.loadDirectStream(backend.currentVideoStreamUrl, backend.currentAudioStreamUrl, backend.currentCaptionUrl)
                         backend.notifyPlaybackState(true, mpv.paused, mpv.duration)
+                    }
+                    onPositionChanged: {
+                        if (!backend.sponsorBlockEnabled || backend.sponsorSegments.length === 0)
+                            return
+                        const pos = mpv.position
+                        if (pos < win.lastSponsorSkipEnd - 2.0)
+                            win.lastSponsorSkipEnd = -1
+                        for (let i = 0; i < backend.sponsorSegments.length; ++i) {
+                            const seg = backend.sponsorSegments[i]
+                            if (pos >= seg.start && pos < seg.end - 0.8 && Math.abs(seg.end - win.lastSponsorSkipEnd) > 0.5) {
+                                win.lastSponsorSkipEnd = seg.end
+                                mpv.seekAbsolute(seg.end)
+                                win.showHud(qsTr("Skipped sponsor"))
+                                break
+                            }
+                        }
                     }
                     onPausedChanged: backend.notifyPlaybackState(backend.playing, mpv.paused, mpv.duration)
                     onDurationChanged: {
@@ -1378,13 +1438,14 @@ ApplicationWindow {
                     }
                     Connections {
                         target: backend
-                        function onStreamReady(videoUrl, audioUrl) {
+                        function onStreamReady(videoUrl, audioUrl, captionUrl) {
                             if (backend.playing && videoUrl.length > 0) {
                                 win.resumeApplied = false
+                                win.lastSponsorSkipEnd = -1
                                 win.upNextVideo = null
                                 win.upNextCountdown = 0
                                 upNextTimer.stop()
-                                mpv.loadDirectStream(videoUrl, audioUrl)
+                                mpv.loadDirectStream(videoUrl, audioUrl, captionUrl)
                             }
                         }
                     }
@@ -1854,6 +1915,66 @@ ApplicationWindow {
                     }
 
                     Item { Layout.fillWidth: true }
+
+                    // Captions (CC) pill
+                    Rectangle {
+                        visible: backend.currentCaptionUrl.length > 0
+                        implicitWidth: ccLbl.implicitWidth + 16
+                        Layout.preferredHeight: 28
+                        radius: 14
+                        color: (playerLoader.item && playerLoader.item.subtitlesEnabled) ? theme.accent : (ccMouse.containsMouse ? "#33FFFFFF" : "#1FFFFFFF")
+                        border.width: 1
+                        border.color: (playerLoader.item && playerLoader.item.subtitlesEnabled) ? theme.accent : "#33FFFFFF"
+                        Label {
+                            id: ccLbl
+                            anchors.centerIn: parent
+                            text: "CC"
+                            color: (playerLoader.item && playerLoader.item.subtitlesEnabled) ? theme.accentForeground : "#FFFFFF"
+                            font.pixelSize: 11
+                            font.bold: true
+                            font.family: "monospace"
+                        }
+                        MouseArea {
+                            id: ccMouse
+                            anchors.fill: parent
+                            hoverEnabled: true
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: {
+                                if (playerLoader.item) {
+                                    playerLoader.item.toggleSubtitles()
+                                    win.showHud(playerLoader.item.subtitlesEnabled ? qsTr("Captions On") : qsTr("Captions Off"))
+                                    win.wakeOsd()
+                                }
+                            }
+                        }
+                    }
+
+                    // Quality switcher pill (1080p / 720p / 480p)
+                    Rectangle {
+                        visible: backend.currentQuality > 0
+                        implicitWidth: qualLbl.implicitWidth + 16
+                        Layout.preferredHeight: 28
+                        radius: 14
+                        color: qualMouse.containsMouse ? "#33FFFFFF" : "#1FFFFFFF"
+                        border.width: 1
+                        border.color: "#33FFFFFF"
+                        Label {
+                            id: qualLbl
+                            anchors.centerIn: parent
+                            text: backend.currentQuality + "p"
+                            color: "#FFFFFF"
+                            font.pixelSize: 11
+                            font.bold: true
+                            font.family: "monospace"
+                        }
+                        MouseArea {
+                            id: qualMouse
+                            anchors.fill: parent
+                            hoverEnabled: true
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: win.cycleQuality()
+                        }
+                    }
 
                     // Playback speed pill (cycles 0.5x .. 2x)
                     Rectangle {
@@ -2419,6 +2540,11 @@ ApplicationWindow {
                     Layout.fillWidth: true
                 }
                 Button {
+                    text: qsTr("Bluetooth")
+                    flat: true
+                    onClicked: backend.launchBluetoothSettings()
+                }
+                Button {
                     text: "↻"
                     flat: true
                     onClicked: backend.refreshControlCenter()
@@ -2479,6 +2605,38 @@ ApplicationWindow {
                 Layout.fillWidth: true
                 Layout.preferredHeight: 1
                 color: theme.colors.selection
+            }
+
+            // SponsorBlock toggle
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: 10
+                Label {
+                    text: qsTr("SponsorBlock auto-skip")
+                    font.pixelSize: 12
+                    Layout.fillWidth: true
+                }
+                Rectangle {
+                    Layout.preferredWidth: 40
+                    Layout.preferredHeight: 22
+                    radius: 11
+                    color: backend.sponsorBlockEnabled ? theme.accent : theme.colors.selection
+                    Behavior on color { ColorAnimation { duration: 120 } }
+                    Rectangle {
+                        width: 16
+                        height: 16
+                        radius: 8
+                        anchors.verticalCenter: parent.verticalCenter
+                        x: backend.sponsorBlockEnabled ? parent.width - width - 3 : 3
+                        color: backend.sponsorBlockEnabled ? theme.accentForeground : theme.foreground
+                        Behavior on x { NumberAnimation { duration: 120; easing.type: Easing.OutCubic } }
+                    }
+                    MouseArea {
+                        anchors.fill: parent
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: backend.setSponsorBlockEnabled(!backend.sponsorBlockEnabled)
+                    }
+                }
             }
 
             // Quick playback info & Quit

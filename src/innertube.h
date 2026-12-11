@@ -10,6 +10,9 @@ struct ResolvedStream {
     QString videoUrl;
     QString audioUrl;
     QString hlsUrl;
+    QString captionUrl;
+    QList<int> availableHeights;
+    int selectedHeight = 0;
     QString error;
 
     bool ok() const { return !videoUrl.isEmpty() || !hlsUrl.isEmpty(); }

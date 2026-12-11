@@ -4,9 +4,11 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QRegularExpression>
+#include <QSet>
 #include <QUrl>
 #include <QUrlQuery>
 #include <QVariantMap>
+#include <algorithm>
 
 namespace {
 
@@ -173,10 +175,28 @@ ResolvedStream InnerTube::parsePlayerJson(const QByteArray &json, int maxHeight)
         out.hlsUrl = sd.value("hlsManifestUrl").toString();
     }
 
+    // Extract English (or first available) WebVTT caption track if present.
+    const QJsonArray capTracks = root.value("captions").toObject()
+                                     .value("playerCaptionsTracklistRenderer").toObject()
+                                     .value("captionTracks").toArray();
+    for (const QJsonValue &cv : capTracks) {
+        const QJsonObject cap = cv.toObject();
+        const QString base = cap.value("baseUrl").toString();
+        const QString lang = cap.value("languageCode").toString();
+        if (base.isEmpty())
+            continue;
+        if (out.captionUrl.isEmpty() || lang.startsWith("en")) {
+            out.captionUrl = base.contains("fmt=") ? base : (base + "&fmt=vtt");
+            if (lang.startsWith("en"))
+                break;
+        }
+    }
+
     int bestVideoHeight = -1;
     int bestVideoBitrate = -1;
     bool bestVideoIsAvc = false;
     int bestAudioBitrate = -1;
+    QSet<int> heights;
 
     const QJsonArray adaptive = sd.value("adaptiveFormats").toArray();
     for (const QJsonValue &v : adaptive) {
@@ -189,7 +209,11 @@ ResolvedStream InnerTube::parsePlayerJson(const QByteArray &json, int maxHeight)
 
         if (mime.startsWith("video/")) {
             const int h = f.value("height").toInt();
-            if (h <= 0 || h > maxHeight)
+            if (h <= 0)
+                continue;
+            if (h == 1080 || h == 720 || h == 480 || h == 360)
+                heights.insert(h);
+            if (h > maxHeight)
                 continue;
             // Prefer H.264 (avc1) for universal VA-API / A8 hardware decode, then highest resolution & bitrate.
             const bool isAvc = mime.contains("avc1");
@@ -201,6 +225,7 @@ ResolvedStream InnerTube::parsePlayerJson(const QByteArray &json, int maxHeight)
                 bestVideoBitrate = bitrate;
                 bestVideoIsAvc = isAvc;
                 out.videoUrl = url;
+                out.selectedHeight = h;
             }
         } else if (mime.startsWith("audio/")) {
             if (bitrate > bestAudioBitrate) {
@@ -209,6 +234,10 @@ ResolvedStream InnerTube::parsePlayerJson(const QByteArray &json, int maxHeight)
             }
         }
     }
+
+    QList<int> sortedHeights = heights.values();
+    std::sort(sortedHeights.begin(), sortedHeights.end(), std::greater<int>());
+    out.availableHeights = sortedHeights;
 
     // Fallback to muxed formats if adaptive had nothing.
     if (out.videoUrl.isEmpty()) {

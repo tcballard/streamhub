@@ -14,6 +14,7 @@ class MpvItem : public QQuickFramebufferObject {
     Q_PROPERTY(double duration READ duration NOTIFY durationChanged)
     Q_PROPERTY(int volume READ volume NOTIFY volumeChanged)
     Q_PROPERTY(double speed READ speed NOTIFY speedChanged)
+    Q_PROPERTY(bool subtitlesEnabled READ subtitlesEnabled NOTIFY subtitlesEnabledChanged)
     Q_PROPERTY(QString mediaTitle READ mediaTitle NOTIFY mediaTitleChanged)
 
 public:
@@ -28,12 +29,15 @@ public:
     double duration() const { return m_duration; }
     int volume() const { return m_volume; }
     double speed() const { return m_speed; }
+    bool subtitlesEnabled() const { return m_subtitlesEnabled; }
     QString mediaTitle() const { return m_mediaTitle; }
 
     mpv_handle *mpvHandle() const { return m_mpv; }
 
     Q_INVOKABLE void loadUrl(const QString &url);
-    Q_INVOKABLE void loadDirectStream(const QString &videoUrl, const QString &audioUrl = {});
+    Q_INVOKABLE void loadDirectStream(const QString &videoUrl, const QString &audioUrl = {},
+                                      const QString &subtitleUrl = {});
+    Q_INVOKABLE void toggleSubtitles();
     Q_INVOKABLE void stop();
     Q_INVOKABLE void togglePause();
     Q_INVOKABLE void seekRelative(double seconds);
@@ -48,6 +52,7 @@ signals:
     void durationChanged();
     void volumeChanged();
     void speedChanged();
+    void subtitlesEnabledChanged();
     void mediaTitleChanged();
     void playbackError(const QString &message);
     void playbackEnded();
@@ -66,5 +71,6 @@ private:
     double m_duration = 0.0;
     int m_volume = 100;
     double m_speed = 1.0;
+    bool m_subtitlesEnabled = false;
     QString m_mediaTitle;
 };

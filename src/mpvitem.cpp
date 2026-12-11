@@ -108,6 +108,8 @@ MpvItem::MpvItem(QQuickItem *parent) : QQuickFramebufferObject(parent) {
     mpv_set_option_string(m_mpv, "hwdec", "auto-safe");
     mpv_set_option_string(m_mpv, "ytdl", "no");
     mpv_set_option_string(m_mpv, "keep-open", "no");
+    mpv_set_option_string(m_mpv, "sub-visibility", "no");
+    mpv_set_option_string(m_mpv, "sub-auto", "no");
     mpv_set_option_string(m_mpv, "user-agent",
                           "com.google.android.apps.youtube.vr.oculus/1.60.19 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip");
 
@@ -242,7 +244,8 @@ void MpvItem::onMpvEvents() {
     }
 }
 
-void MpvItem::loadDirectStream(const QString &videoUrl, const QString &audioUrl) {
+void MpvItem::loadDirectStream(const QString &videoUrl, const QString &audioUrl,
+                               const QString &subtitleUrl) {
     if (!m_mpv || videoUrl.isEmpty())
         return;
     m_buffering = true;
@@ -268,13 +271,36 @@ void MpvItem::loadDirectStream(const QString &videoUrl, const QString &audioUrl)
     audioProp.u.list = &audioList;
     mpv_set_property(m_mpv, "audio-files", MPV_FORMAT_NODE, &audioProp);
 
+    const QByteArray sub = subtitleUrl.toUtf8();
+    mpv_node subItem{};
+    subItem.format = MPV_FORMAT_STRING;
+    subItem.u.string = const_cast<char *>(sub.constData());
+
+    mpv_node_list subList{};
+    subList.num = sub.isEmpty() ? 0 : 1;
+    subList.values = sub.isEmpty() ? nullptr : &subItem;
+
+    mpv_node subProp{};
+    subProp.format = MPV_FORMAT_NODE_ARRAY;
+    subProp.u.list = &subList;
+    mpv_set_property(m_mpv, "sub-files", MPV_FORMAT_NODE, &subProp);
+
     const QByteArray v = videoUrl.toUtf8();
     const char *args[] = {"loadfile", v.constData(), "replace", nullptr};
     mpv_command_async(m_mpv, 0, args);
 }
 
+void MpvItem::toggleSubtitles() {
+    if (!m_mpv)
+        return;
+    m_subtitlesEnabled = !m_subtitlesEnabled;
+    int flag = m_subtitlesEnabled ? 1 : 0;
+    mpv_set_property_async(m_mpv, 0, "sub-visibility", MPV_FORMAT_FLAG, &flag);
+    emit subtitlesEnabledChanged();
+}
+
 void MpvItem::loadUrl(const QString &url) {
-    loadDirectStream(url, {});
+    loadDirectStream(url, {}, {});
 }
 
 void MpvItem::stop() {
