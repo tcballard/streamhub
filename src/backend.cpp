@@ -130,6 +130,16 @@ Backend::Backend(QObject *parent, const QString &historyPath)
     m_statusMessage = tr("Press / to search YouTube or pick an app below");
     loadHistory();
     loadFeedCache();
+
+    // Pre-populate frame 1 immediately from disk cache on real app launch.
+    if (historyPath.isEmpty()) {
+        const QString initialCat = m_cookieBrowser.isEmpty() ? QStringLiteral("Trending") : QStringLiteral("Home");
+        const QString cacheKey = initialCat + (m_cookieBrowser.isEmpty() ? "" : (":" + m_cookieBrowser));
+        if (m_feedCache.contains(cacheKey) && !m_feedCache.value(cacheKey).isEmpty()) {
+            m_activeCategory = initialCat;
+            m_results = m_feedCache.value(cacheKey);
+        }
+    }
 }
 
 Backend::~Backend() {

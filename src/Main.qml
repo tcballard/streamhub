@@ -298,6 +298,30 @@ ApplicationWindow {
                 spacing: 0
                 visible: !webServiceLoader.active
 
+                // Sleek YouTube-style 2px top loading hairline (zero layout shift)
+                Rectangle {
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: 2
+                    color: "transparent"
+                    clip: true
+
+                    Rectangle {
+                        id: loadingBar
+                        visible: backend.searching
+                        height: 2
+                        width: Math.max(120, parent.width * 0.28)
+                        color: theme.accent
+                        NumberAnimation on x {
+                            running: backend.searching
+                            loops: Animation.Infinite
+                            from: -loadingBar.width
+                            to: loadingBar.parent.width
+                            duration: 1100
+                            easing.type: Easing.InOutQuad
+                        }
+                    }
+                }
+
                 // ── Full-Bleed Borderless Hero Spotlight ───────────────────
                 Item {
                     id: heroBanner
@@ -382,7 +406,8 @@ ApplicationWindow {
                             Button {
                                 id: searchButton
                                 objectName: "searchButton"
-                                text: backend.searching ? qsTr("Searching...") : qsTr("Search")
+                                Layout.preferredWidth: 92
+                                text: qsTr("Search")
                                 highlighted: true
                                 enabled: !backend.searching && searchField.text.trim().length > 0
                                 contentItem: Label {
