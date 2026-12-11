@@ -31,13 +31,23 @@ Item {
         onLoadingChanged: (loadRequest) => {
             if (loadRequest.status === WebEngineView.LoadSucceededStatus) {
                 webView.runJavaScript(
-                    "(() => { if (document.getElementById('streamhub-css')) return;"
+                    "(() => { if (!document.getElementById('streamhub-css')) {"
                     + "let css = '::-webkit-scrollbar{display:none!important;width:0!important;height:0!important;}*{scrollbar-width:none!important;}';"
                     + "if (location.hostname.endsWith('bbc.co.uk') && location.pathname.startsWith('/iplayer')) {"
                     + "  css += '#orbit-header,#orb-banner,#orb-footer,.orbit-footer{display:none!important;}';"
                     + "}"
                     + "const s = document.createElement('style'); s.id = 'streamhub-css'; s.textContent = css;"
-                    + "document.head && document.head.appendChild(s); })();"
+                    + "document.head && document.head.appendChild(s); }"
+                    + "if (!window.__streamhubAutoFs) {"
+                    + "  window.__streamhubAutoFs = true;"
+                    + "  document.addEventListener('play', (e) => {"
+                    + "    const v = e.target;"
+                    + "    if (!v || v.tagName !== 'VIDEO' || document.fullscreenElement) return;"
+                    + "    if (v.muted || (v.videoWidth && v.videoWidth < 320)) return;"
+                    + "    const target = v.closest('#smp-wrapper, .p_playerContainer, .webPlayerUIContainer, .watch-video, [data-testid=\"player-container\"]') || v;"
+                    + "    if (target && target.requestFullscreen) target.requestFullscreen().catch(() => {});"
+                    + "  }, true);"
+                    + "} })();"
                 )
             }
         }

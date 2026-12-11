@@ -30,6 +30,7 @@ ApplicationWindow {
     property int selectedIndex: -1
     property bool cursorHidden: false
     property bool osdVisible: true
+    property bool webFullscreen: false
     property double lastSponsorSkipEnd: -1
     property bool muted: false
     property real savedVolume: 100
@@ -538,9 +539,12 @@ ApplicationWindow {
                     if (item) {
                         item.serviceName = Qt.binding(() => backend.activeServiceName)
                         item.serviceUrl = Qt.binding(() => backend.activeWebUrl)
-                        item.requestClose.connect(() => backend.closeWebService())
+                        item.requestClose.connect(() => {
+                            win.webFullscreen = false
+                            backend.closeWebService()
+                        })
                         item.requestFullscreen.connect((on) => {
-                            win.visibility = on ? Window.FullScreen : Window.Windowed
+                            win.webFullscreen = on
                         })
                     }
                 }
@@ -1159,7 +1163,7 @@ ApplicationWindow {
             anchors.right: win.compact ? parent.right : undefined
             width: win.compact ? parent.width : 72
             height: win.compact ? 56 : parent.height
-            visible: !(backend.activeWebUrl.length > 0 && win.visibility === Window.FullScreen)
+            visible: !win.webFullscreen && !(backend.activeWebUrl.length > 0 && win.visibility === Window.FullScreen)
             color: theme.colors.lighter_background || theme.background
 
             // Subtle right divider
