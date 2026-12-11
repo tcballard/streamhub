@@ -1396,6 +1396,8 @@ ApplicationWindow {
         MouseArea {
             anchors.fill: parent
             hoverEnabled: true
+            cursorShape: win.osdVisible || (playerLoader.item && (playerLoader.item.paused || playerLoader.item.buffering))
+                         ? Qt.ArrowCursor : Qt.BlankCursor
             onPositionChanged: win.wakeOsd()
             onClicked: {
                 if (playerLoader.item) playerLoader.item.togglePause()
@@ -2497,12 +2499,5 @@ ApplicationWindow {
                 }
             }
         }
-    }
-
-    // Auto-hide pointer after 3s idle or during D-pad navigation
-    HoverHandler {
-        id: globalPointerTracker
-        cursorShape: win.cursorHidden ? Qt.BlankCursor : Qt.ArrowCursor
-        onPointChanged: win.wakeCursor()
     }
 }
