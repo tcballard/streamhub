@@ -2,6 +2,8 @@
 #include "innertube.h"
 
 #include <QFile>
+#include <QMutex>
+#include <QMutexLocker>
 #include <QOpenGLContext>
 #include <QOpenGLFramebufferObject>
 #include <QQuickWindow>
@@ -37,11 +39,26 @@ void *getProcAddress(void * /*ctx*/, const char *name) {
 
 } // namespace
 
+struct MpvSharedState {
+    mpv_handle *mpv = nullptr;
+    QMutex mutex;
+    MpvItem *item = nullptr;
+
+    ~MpvSharedState() {
+        if (mpv) {
+            mpv_terminate_destroy(mpv);
+            mpv = nullptr;
+        }
+    }
+};
+
 class MpvRenderer : public QQuickFramebufferObject::Renderer {
 public:
-    explicit MpvRenderer(MpvItem *item) : m_item(item) {}
+    explicit MpvRenderer(std::shared_ptr<MpvSharedState> state) : m_state(std::move(state)) {}
 
     ~MpvRenderer() override {
+        // Free the OpenGL render context BEFORE releasing m_state so libmpv
+        // never aborts in mpv_terminate_destroy() with a live render context.
         if (m_mpvGl) {
             mpv_render_context_set_update_callback(m_mpvGl, nullptr, nullptr);
             mpv_render_context_free(m_mpvGl);
@@ -50,22 +67,22 @@ public:
     }
 
     QOpenGLFramebufferObject *createFramebufferObject(const QSize &size) override {
-        if (!m_mpvGl && m_item && m_item->mpvHandle()) {
+        if (!m_mpvGl && m_state && m_state->mpv) {
             mpv_opengl_init_params glInit{getProcAddress, nullptr};
             mpv_render_param params[] = {
                 {MPV_RENDER_PARAM_API_TYPE, const_cast<char *>(MPV_RENDER_API_TYPE_OPENGL)},
                 {MPV_RENDER_PARAM_OPENGL_INIT_PARAMS, &glInit},
                 {MPV_RENDER_PARAM_INVALID, nullptr},
             };
-            if (mpv_render_context_create(&m_mpvGl, m_item->mpvHandle(), params) >= 0) {
-                mpv_render_context_set_update_callback(m_mpvGl, &MpvRenderer::onUpdate, m_item);
+            if (mpv_render_context_create(&m_mpvGl, m_state->mpv, params) >= 0) {
+                mpv_render_context_set_update_callback(m_mpvGl, &MpvRenderer::onUpdate, m_state.get());
             }
         }
         return QQuickFramebufferObject::Renderer::createFramebufferObject(size);
     }
 
     void render() override {
-        if (!m_mpvGl || !m_item)
+        if (!m_mpvGl || !m_state)
             return;
         auto *fbo = framebufferObject();
         if (!fbo)
@@ -88,11 +105,16 @@ public:
 
 private:
     static void onUpdate(void *ctx) {
-        auto *item = static_cast<MpvItem *>(ctx);
-        QMetaObject::invokeMethod(item, "update", Qt::QueuedConnection);
+        auto *state = static_cast<MpvSharedState *>(ctx);
+        QMutexLocker lock(&state->mutex);
+        if (state->item)
+            QMetaObject::invokeMethod(state->item, "update", Qt::QueuedConnection);
     }
 
-    MpvItem *m_item = nullptr;
+    // Order matters: m_state is declared BEFORE m_mpvGl (or destroyed after
+    // ~MpvRenderer() body frees m_mpvGl), guaranteeing mpv_render_context_free()
+    // always runs strictly before mpv_terminate_destroy().
+    std::shared_ptr<MpvSharedState> m_state;
     mpv_render_context *m_mpvGl = nullptr;
 };
 
@@ -146,20 +168,34 @@ MpvItem::MpvItem(QQuickItem *parent) : QQuickFramebufferObject(parent) {
     mpv_observe_property(m_mpv, 0, "speed", MPV_FORMAT_DOUBLE);
     mpv_observe_property(m_mpv, 0, "media-title", MPV_FORMAT_STRING);
 
+    m_state = std::make_shared<MpvSharedState>();
+    m_state->mpv = m_mpv;
+    m_state->item = this;
+
     connect(this, &MpvItem::mpvEventsReady, this, &MpvItem::onMpvEvents, Qt::QueuedConnection);
     mpv_set_wakeup_callback(m_mpv, &MpvItem::onWakeup, this);
 }
 
 MpvItem::~MpvItem() {
-    if (m_mpv) {
-        mpv_set_wakeup_callback(m_mpv, nullptr, nullptr);
-        mpv_terminate_destroy(m_mpv);
+    if (m_state) {
+        {
+            QMutexLocker lock(&m_state->mutex);
+            m_state->item = nullptr;
+        }
+        if (m_mpv) {
+            mpv_set_wakeup_callback(m_mpv, nullptr, nullptr);
+            const char *args[] = {"stop", nullptr};
+            mpv_command_async(m_mpv, 0, args);
+        }
         m_mpv = nullptr;
+        // Release our shared_ptr; mpv_terminate_destroy() will run only once
+        // MpvRenderer (if created) has freed its mpv_render_context on the render thread.
+        m_state.reset();
     }
 }
 
 QQuickFramebufferObject::Renderer *MpvItem::createRenderer() const {
-    return new MpvRenderer(const_cast<MpvItem *>(this));
+    return new MpvRenderer(m_state);
 }
 
 void MpvItem::onWakeup(void *ctx) {

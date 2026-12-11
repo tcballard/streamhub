@@ -2,9 +2,11 @@
 
 #include <QQuickFramebufferObject>
 #include <QString>
+#include <memory>
 #include <mpv/client.h>
 
 class MpvRenderer;
+struct MpvSharedState;
 
 class MpvItem : public QQuickFramebufferObject {
     Q_OBJECT
@@ -64,6 +66,7 @@ private slots:
 private:
     static void onWakeup(void *ctx);
 
+    std::shared_ptr<MpvSharedState> m_state;
     mpv_handle *m_mpv = nullptr;
     bool m_paused = false;
     bool m_buffering = false;
