@@ -11,6 +11,29 @@ Rectangle {
     signal requestClose()
     signal requestFullscreen(bool on)
 
+    readonly property string stripJs:
+        "(() => {"
+        + "if (!document.getElementById('streamhub-css')) {"
+        + "  let css = '::-webkit-scrollbar{display:none!important;width:0!important;height:0!important;}*{scrollbar-width:none!important;}';"
+        + "  if (location.hostname.endsWith('bbc.co.uk') && location.pathname.startsWith('/iplayer')) {"
+        + "    css += '#orbit-header,#orb-banner,#orb-footer,.orbit-footer,[data-bbc-container=\"nav\"],.orb-nav-section{display:none!important;}';"
+        + "  }"
+        + "  const s = document.createElement('style'); s.id = 'streamhub-css'; s.textContent = css;"
+        + "  (document.head || document.documentElement).appendChild(s);"
+        + "}"
+        + "if (!window.__streamhubAutoFs) {"
+        + "  window.__streamhubAutoFs = true;"
+        + "  document.addEventListener('play', (e) => {"
+        + "    const v = e.target;"
+        + "    if (!v || v.tagName !== 'VIDEO' || document.fullscreenElement) return;"
+        + "    if (v.muted || (v.videoWidth && v.videoWidth < 320)) return;"
+        + "    const target = v.closest('#smp-wrapper, .p_playerContainer, .webPlayerUIContainer, .watch-video, [data-testid=\"player-container\"]') || v;"
+        + "    if (target && target.requestFullscreen) target.requestFullscreen().catch(() => {});"
+        + "  }, true);"
+        + "}"
+        + "return true;"
+        + "})();"
+
     onServiceUrlChanged: {
         initialLoaded = false
     }
@@ -22,7 +45,7 @@ Rectangle {
         backgroundColor: "#000000"
         profile: webProfile
         opacity: root.initialLoaded ? 1.0 : 0.0
-        Behavior on opacity { NumberAnimation { duration: 200; easing.type: Easing.OutCubic } }
+        Behavior on opacity { NumberAnimation { duration: 180; easing.type: Easing.OutCubic } }
 
         settings.fullScreenSupportEnabled: true
         settings.playbackRequiresUserGesture: false
@@ -31,9 +54,20 @@ Rectangle {
         settings.javascriptCanOpenWindows: true
         settings.localStorageEnabled: true
 
+        onLoadProgressChanged: {
+            if (loadProgress >= 25) {
+                webView.runJavaScript(root.stripJs)
+            }
+        }
+
         onLoadingChanged: (loadRequest) => {
-            if (loadRequest.status === WebEngineView.LoadSucceededStatus
-                || loadRequest.status === WebEngineView.LoadFailedStatus) {
+            if (loadRequest.status === WebEngineView.LoadSucceededStatus) {
+                // Inject CSS first and only fade the view in once it has been applied,
+                // so BBC's Orbit header/footer never flash on screen.
+                webView.runJavaScript(root.stripJs, () => {
+                    root.initialLoaded = true
+                })
+            } else if (loadRequest.status === WebEngineView.LoadFailedStatus) {
                 root.initialLoaded = true
             }
         }
@@ -48,7 +82,7 @@ Rectangle {
         }
     }
 
-    // Smooth dark loading stage until initial CSS-stripped page is ready (no BBC header flash)
+    // Smooth dark loading stage until initial CSS-stripped page is ready
     BusyIndicator {
         anchors.centerIn: parent
         running: !root.initialLoaded

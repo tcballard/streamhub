@@ -23,7 +23,6 @@
 #include <clocale>
 
 #ifdef OMARCHY_HAS_WEBENGINE
-#include <QtWebEngineCore/QWebEngineScript>
 #include <QtWebEngineQuick/QQuickWebEngineProfile>
 #include <QtWebEngineQuick/qtwebenginequickglobal.h>
 #endif
@@ -195,42 +194,6 @@ int main(int argc, char *argv[]) {
         webProfile->setHttpUserAgent(
             QStringLiteral("Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
                            "(KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36"));
-
-        QWebEngineScript initScript;
-        initScript.setName(QStringLiteral("streamhub-init"));
-        initScript.setInjectionPoint(QWebEngineScript::DocumentCreation);
-        initScript.setWorldId(QWebEngineScript::MainWorld);
-        initScript.setRunsOnSubFrames(false);
-        initScript.setSourceCode(QStringLiteral(
-            "(() => {\n"
-            "  const injectStyle = () => {\n"
-            "    if (document.getElementById('streamhub-css')) return;\n"
-            "    let css = '::-webkit-scrollbar{display:none!important;width:0!important;height:0!important;}'\n"
-            "            + '*{scrollbar-width:none!important;}';\n"
-            "    if (location.hostname.endsWith('bbc.co.uk') && location.pathname.startsWith('/iplayer')) {\n"
-            "      css += '#orbit-header,#orb-banner,#orb-footer,.orbit-footer,'\n"
-            "           + '[data-bbc-container=\"nav\"],.orb-nav-section{display:none!important;}';\n"
-            "    }\n"
-            "    const s = document.createElement('style');\n"
-            "    s.id = 'streamhub-css';\n"
-            "    s.textContent = css;\n"
-            "    (document.head || document.documentElement).appendChild(s);\n"
-            "  };\n"
-            "  injectStyle();\n"
-            "  document.addEventListener('DOMContentLoaded', injectStyle, { once: true });\n"
-            "  if (!window.__streamhubAutoFs) {\n"
-            "    window.__streamhubAutoFs = true;\n"
-            "    document.addEventListener('play', (e) => {\n"
-            "      const v = e.target;\n"
-            "      if (!v || v.tagName !== 'VIDEO' || document.fullscreenElement) return;\n"
-            "      if (v.muted || (v.videoWidth && v.videoWidth < 320)) return;\n"
-            "      const target = v.closest('#smp-wrapper, .p_playerContainer, .webPlayerUIContainer, .watch-video, [data-testid=\"player-container\"]') || v;\n"
-            "      if (target && target.requestFullscreen) target.requestFullscreen().catch(() => {});\n"
-            "    }, true);\n"
-            "  }\n"
-            "})();\n"));
-        QMetaObject::invokeMethod(reinterpret_cast<QObject *>(webProfile->userScripts()),
-                                  "insert", Q_ARG(QWebEngineScript, initScript));
         engine.rootContext()->setContextProperty("webProfile", webProfile);
     }
 #endif
