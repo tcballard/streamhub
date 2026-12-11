@@ -11,6 +11,7 @@ ApplicationWindow {
     minimumWidth: 760
     minimumHeight: 520
     visible: true
+    visibility: backend.tvMode ? Window.FullScreen : Window.AutomaticVisibility
     title: "Stream"
     color: theme.background
 
@@ -20,8 +21,13 @@ ApplicationWindow {
     Material.foreground: theme.foreground
 
     readonly property bool rightToLeft: Qt.application.layoutDirection === Qt.RightToLeft
-    readonly property bool typing: searchField.activeFocus || backend.activeWebUrl.length > 0 || servicesModal.opened
+    readonly property bool typing: searchField.activeFocus || backend.activeWebUrl.length > 0 || servicesModal.opened || controlCenter.opened
+    property string focusZone: "grid"
+    property int railIndex: 0
+    property int catIndex: 0
+    property int historyIndex: 0
     property int selectedIndex: -1
+    property bool cursorHidden: false
     property bool osdVisible: true
     property bool muted: false
     property real savedVolume: 100
@@ -105,6 +111,54 @@ ApplicationWindow {
             if (playerLoader.item && playerLoader.item.duration > 1) {
                 backend.recordProgress(playerLoader.item.position, playerLoader.item.duration)
             }
+        }
+    }
+
+    Timer {
+        id: cursorTimer
+        interval: 3000
+        repeat: false
+        onTriggered: win.cursorHidden = true
+    }
+
+    function wakeCursor() {
+        win.cursorHidden = false
+        cursorTimer.restart()
+    }
+
+    function dpadUsed() {
+        win.cursorHidden = true
+        cursorTimer.stop()
+    }
+
+    function openControlCenter() {
+        backend.refreshControlCenter()
+        controlCenter.open()
+    }
+
+    function activateFocused() {
+        win.dpadUsed()
+        if (win.focusZone === "rail") {
+            if (win.railIndex >= 0 && win.railIndex < backend.services.length)
+                backend.openService(backend.services[win.railIndex].id)
+        } else if (win.focusZone === "categories") {
+            if (win.catIndex >= 0 && win.catIndex < win.categories.length) {
+                backend.loadCategory(win.categories[win.catIndex])
+                win.focusZone = "grid"
+            }
+        } else if (win.focusZone === "hero") {
+            if (win.featuredVideo)
+                backend.playVideo(win.featuredVideo.url, win.featuredVideo.title,
+                                  win.featuredVideo.channel, win.featuredVideo.thumbnail)
+            else
+                backend.loadCategory("Trending")
+        } else if (win.focusZone === "history") {
+            if (win.historyIndex >= 0 && win.historyIndex < backend.history.length) {
+                const h = backend.history[win.historyIndex]
+                backend.playVideo(h.url, h.title, h.channel || "", h.thumbnail || "", h.position || 0)
+            }
+        } else {
+            win.playSelected()
         }
     }
 
@@ -270,14 +324,39 @@ ApplicationWindow {
         onActivated: win.stepSpeed(1)
     }
     Shortcut {
+        sequence: "C"
+        enabled: !win.typing
+        onActivated: controlCenter.opened ? controlCenter.close() : win.openControlCenter()
+    }
+    Shortcut {
         sequence: "Left"
         enabled: !win.typing
         onActivated: {
+            win.dpadUsed()
             if (backend.playing) {
                 win.seekBy(-5)
-            } else if (backend.results.length > 0) {
-                win.selectedIndex = Math.max(0, win.selectedIndex - 1)
-                resultsGrid.positionViewAtIndex(win.selectedIndex, GridView.Contain)
+                return
+            }
+            if (win.focusZone === "grid") {
+                const cols = win.gridColumns()
+                if (win.selectedIndex <= 0 || (win.selectedIndex % cols) === 0) {
+                    win.focusZone = "rail"
+                } else {
+                    win.selectedIndex -= 1
+                    resultsGrid.positionViewAtIndex(win.selectedIndex, GridView.Contain)
+                }
+            } else if (win.focusZone === "history") {
+                if (win.historyIndex <= 0)
+                    win.focusZone = "rail"
+                else
+                    win.historyIndex -= 1
+            } else if (win.focusZone === "categories") {
+                if (win.catIndex <= 0)
+                    win.focusZone = "rail"
+                else
+                    win.catIndex -= 1
+            } else if (win.focusZone === "hero") {
+                win.focusZone = "rail"
             }
         }
     }
@@ -285,9 +364,20 @@ ApplicationWindow {
         sequence: "Right"
         enabled: !win.typing
         onActivated: {
+            win.dpadUsed()
             if (backend.playing) {
                 win.seekBy(5)
-            } else if (backend.results.length > 0) {
+                return
+            }
+            if (win.focusZone === "rail") {
+                win.focusZone = backend.results.length > 0 ? "grid" : "hero"
+                if (win.focusZone === "grid" && win.selectedIndex < 0)
+                    win.selectedIndex = 0
+            } else if (win.focusZone === "categories") {
+                win.catIndex = Math.min(win.categories.length - 1, win.catIndex + 1)
+            } else if (win.focusZone === "history") {
+                win.historyIndex = Math.min(backend.history.length - 1, win.historyIndex + 1)
+            } else if (win.focusZone === "grid" && backend.results.length > 0) {
                 win.selectedIndex = Math.min(backend.results.length - 1, win.selectedIndex + 1)
                 resultsGrid.positionViewAtIndex(win.selectedIndex, GridView.Contain)
             }
@@ -295,23 +385,56 @@ ApplicationWindow {
     }
     Shortcut {
         sequence: "Up"
-        enabled: !win.typing && (backend.playing || backend.results.length > 0)
+        enabled: !win.typing
         onActivated: {
+            win.dpadUsed()
             if (backend.playing) {
                 win.adjustVolume(5)
-            } else {
-                win.selectedIndex = Math.max(0, win.selectedIndex - win.gridColumns())
-                resultsGrid.positionViewAtIndex(win.selectedIndex, GridView.Contain)
+                return
+            }
+            if (win.focusZone === "rail") {
+                win.railIndex = Math.max(0, win.railIndex - 1)
+            } else if (win.focusZone === "grid") {
+                const cols = win.gridColumns()
+                if (win.selectedIndex < cols) {
+                    win.focusZone = backend.history.length > 0 ? "history" : "hero"
+                } else {
+                    win.selectedIndex -= cols
+                    resultsGrid.positionViewAtIndex(win.selectedIndex, GridView.Contain)
+                }
+            } else if (win.focusZone === "history") {
+                win.focusZone = "hero"
+            } else if (win.focusZone === "hero") {
+                win.focusZone = "categories"
             }
         }
     }
     Shortcut {
         sequence: "Down"
-        enabled: !win.typing && (backend.playing || backend.results.length > 0)
+        enabled: !win.typing
         onActivated: {
+            win.dpadUsed()
             if (backend.playing) {
                 win.adjustVolume(-5)
-            } else {
+                return
+            }
+            if (win.focusZone === "rail") {
+                win.railIndex = Math.min(backend.services.length - 1, win.railIndex + 1)
+            } else if (win.focusZone === "categories") {
+                win.focusZone = "hero"
+            } else if (win.focusZone === "hero") {
+                if (backend.history.length > 0) {
+                    win.focusZone = "history"
+                } else if (backend.results.length > 0) {
+                    win.focusZone = "grid"
+                    if (win.selectedIndex < 0) win.selectedIndex = 0
+                }
+            } else if (win.focusZone === "history") {
+                if (backend.results.length > 0) {
+                    win.focusZone = "grid"
+                    if (win.selectedIndex < 0) win.selectedIndex = 0
+                }
+            } else if (win.focusZone === "grid" && backend.results.length > 0) {
                 win.selectedIndex = Math.min(backend.results.length - 1, win.selectedIndex + win.gridColumns())
                 resultsGrid.positionViewAtIndex(win.selectedIndex, GridView.Contain)
             }
@@ -319,27 +442,29 @@ ApplicationWindow {
     }
     Shortcut {
         sequence: "Return"
-        enabled: !win.typing && !backend.playing && win.selectedIndex >= 0
-        onActivated: win.playSelected()
+        enabled: !win.typing && !backend.playing
+        onActivated: win.activateFocused()
     }
     Shortcut {
         sequence: "Escape"
         enabled: true
         onActivated: {
-            if (help.opened) {
+            if (controlCenter.opened) {
+                controlCenter.close()
+            } else if (help.opened) {
                 help.close()
             } else if (servicesModal.opened) {
                 servicesModal.close()
             } else if (backend.playing) {
                 win.stopAndSave()
-            } else if (win.visibility === Window.FullScreen) {
-                win.visibility = Window.Windowed
             } else if (backend.activeWebUrl.length > 0) {
                 backend.closeWebService()
             } else if (searchField.activeFocus) {
                 browseRoot.forceActiveFocus()
-            } else {
-                backend.clearResults()
+            } else if (win.focusZone !== "rail") {
+                win.focusZone = "rail"
+            } else if (win.visibility === Window.FullScreen && !backend.tvMode) {
+                win.visibility = Window.Windowed
             }
         }
     }
@@ -516,15 +641,19 @@ ApplicationWindow {
                                 model: win.categories
                                 delegate: Rectangle {
                                     required property string modelData
+                                    required property int index
                                     readonly property bool active: backend.activeCategory === modelData
+                                    readonly property bool focused: win.focusZone === "categories" && win.catIndex === index
                                     implicitHeight: 30
                                     implicitWidth: chipText.implicitWidth + 22
                                     radius: 15
                                     color: active
                                            ? theme.accent
-                                           : (chipMouse.containsMouse ? theme.colors.selection : (theme.light ? "#CCFFFFFF" : "#88181822"))
-                                    border.width: active ? 0 : 1
-                                    border.color: theme.colors.selection
+                                           : (chipMouse.containsMouse || focused ? theme.colors.selection : (theme.light ? "#CCFFFFFF" : "#88181822"))
+                                    border.width: focused ? 2 : (active ? 0 : 1)
+                                    border.color: focused ? theme.accent : theme.colors.selection
+                                    scale: focused ? 1.06 : 1.0
+                                    Behavior on scale { NumberAnimation { duration: 110; easing.type: Easing.OutCubic } }
 
                                     Label {
                                         id: chipText
@@ -614,6 +743,8 @@ ApplicationWindow {
                                     id: heroPlayBtn
                                     text: win.featuredVideo ? qsTr("▶  Play Now") : qsTr("▶  Browse Trending")
                                     highlighted: true
+                                    scale: win.focusZone === "hero" ? 1.06 : 1.0
+                                    Behavior on scale { NumberAnimation { duration: 110; easing.type: Easing.OutCubic } }
                                     contentItem: Label {
                                         text: heroPlayBtn.text
                                         font.pixelSize: 13
@@ -663,12 +794,16 @@ ApplicationWindow {
                         delegate: Rectangle {
                             id: histCard
                             required property var modelData
+                            required property int index
+                            readonly property bool focused: win.focusZone === "history" && win.historyIndex === index
                             width: 210
                             height: 132
                             radius: theme.radius > 0 ? Math.min(theme.radius, 10) : 8
-                            color: histMouse.containsMouse ? (theme.colors.lighter_background || theme.colors.selection) : "transparent"
-                            border.width: histMouse.containsMouse ? 1 : 0
+                            color: histMouse.containsMouse || focused ? (theme.colors.lighter_background || theme.colors.selection) : "transparent"
+                            border.width: focused ? 2 : (histMouse.containsMouse ? 1 : 0)
                             border.color: theme.accent
+                            scale: focused ? 1.04 : 1.0
+                            Behavior on scale { NumberAnimation { duration: 120; easing.type: Easing.OutCubic } }
 
                             ColumnLayout {
                                 anchors.fill: parent
@@ -757,7 +892,7 @@ ApplicationWindow {
                             width: resultsGrid.cellWidth
                             height: resultsGrid.cellHeight
 
-                            readonly property bool active: index === win.selectedIndex
+                            readonly property bool active: win.focusZone === "grid" && index === win.selectedIndex
                             readonly property bool hovered: cardMouse.containsMouse
 
                             Rectangle {
@@ -769,9 +904,9 @@ ApplicationWindow {
                                        : "transparent"
                                 border.width: cardRoot.active ? 2 : (cardRoot.hovered ? 1 : 0)
                                 border.color: cardRoot.active ? theme.accent : theme.colors.selection
-                                scale: cardRoot.hovered ? 1.02 : 1.0
+                                scale: cardRoot.active ? 1.04 : (cardRoot.hovered ? 1.02 : 1.0)
 
-                                Behavior on scale { NumberAnimation { duration: 120; easing.type: Easing.OutCubic } }
+                                Behavior on scale { NumberAnimation { duration: 130; easing.type: Easing.OutCubic } }
 
                                 ColumnLayout {
                                     anchors.fill: parent
@@ -1042,12 +1177,18 @@ ApplicationWindow {
                     delegate: Rectangle {
                         id: svcBtn
                         required property var modelData
+                        required property int index
                         readonly property bool active: backend.activeServiceId === modelData.id
+                        readonly property bool focused: win.focusZone === "rail" && win.railIndex === index
                         Layout.alignment: Qt.AlignHCenter
                         Layout.preferredWidth: 50
                         Layout.preferredHeight: 46
                         radius: Math.min(12, theme.radius > 0 ? theme.radius : 10)
-                        color: active || svcMouse.containsMouse ? theme.colors.selection : "transparent"
+                        color: active || focused || svcMouse.containsMouse ? theme.colors.selection : "transparent"
+                        border.width: focused ? 2 : 0
+                        border.color: theme.accent
+                        scale: focused ? 1.08 : 1.0
+                        Behavior on scale { NumberAnimation { duration: 110; easing.type: Easing.OutCubic } }
                         ToolTip.visible: svcMouse.containsMouse
                         ToolTip.text: modelData.name
 
@@ -1114,6 +1255,32 @@ ApplicationWindow {
                 }
 
                 Item { Layout.fillHeight: true }
+
+                // tvOS Control Center (Audio Output & Makase Modes) button
+                Rectangle {
+                    Layout.alignment: Qt.AlignHCenter
+                    Layout.preferredWidth: 44
+                    Layout.preferredHeight: 44
+                    radius: Math.min(10, theme.radius > 0 ? theme.radius : 8)
+                    color: navCcMouse.containsMouse || controlCenter.opened ? theme.colors.selection : "transparent"
+                    ToolTip.visible: navCcMouse.containsMouse
+                    ToolTip.text: qsTr("Control Center")
+
+                    Label {
+                        anchors.centerIn: parent
+                        text: "⚙"
+                        font.pixelSize: 19
+                        opacity: 0.85
+                    }
+
+                    MouseArea {
+                        id: navCcMouse
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: win.openControlCenter()
+                    }
+                }
 
                 // Manage Services & Accounts (+) button
                 Rectangle {
@@ -1824,6 +1991,7 @@ ApplicationWindow {
                     ["Space", qsTr("Play or pause video")],
                     ["M", qsTr("Mute or unmute audio")],
                     ["F", qsTr("Toggle fullscreen")],
+                    ["C", qsTr("Open Control Center")],
                     ["Esc", qsTr("Stop video or return home")],
                     ["?", qsTr("Show or hide the shortcuts")],
                     ["Q", qsTr("Quit")],
@@ -2141,5 +2309,200 @@ ApplicationWindow {
                 }
             }
         }
+    }
+
+    // ─── tvOS Slide-Over Control Center (Audio Output & Makase Modes) ──────
+    Popup {
+        id: controlCenter
+        objectName: "controlCenter"
+        x: win.width - width - 16
+        y: 16
+        width: Math.min(win.width - 32, 360)
+        height: win.height - 32
+        modal: true
+        focus: true
+        padding: 20
+        background: Rectangle {
+            color: theme.background
+            border.color: theme.colors.selection
+            radius: theme.radius > 0 ? Math.min(theme.radius + 4, 16) : 14
+        }
+
+        ColumnLayout {
+            anchors.fill: parent
+            spacing: 16
+
+            RowLayout {
+                Layout.fillWidth: true
+                Label {
+                    text: qsTr("Control Center")
+                    font.pixelSize: 18
+                    font.weight: Font.Bold
+                    Layout.fillWidth: true
+                }
+                Button {
+                    text: "×"
+                    flat: true
+                    onClicked: controlCenter.close()
+                }
+            }
+
+            // Makase Desktop Mode Switcher
+            ColumnLayout {
+                Layout.fillWidth: true
+                spacing: 8
+
+                Label {
+                    text: qsTr("Display Mode")
+                    font.pixelSize: 12
+                    font.weight: Font.DemiBold
+                    opacity: 0.7
+                }
+
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: 8
+
+                    Repeater {
+                        model: [
+                            { id: "tv", label: qsTr("TV") },
+                            { id: "desktop", label: qsTr("Desktop") },
+                            { id: "focus", label: qsTr("Focus") }
+                        ]
+                        delegate: Rectangle {
+                            id: modePill
+                            required property var modelData
+                            readonly property bool active: backend.makaseMode === modelData.id
+                            Layout.fillWidth: true
+                            Layout.preferredHeight: 38
+                            radius: theme.radius > 0 ? Math.min(theme.radius, 10) : 8
+                            color: active ? theme.accent : (modeMouse.containsMouse ? theme.colors.selection : (theme.colors.lighter_background || theme.background))
+                            border.width: active ? 0 : 1
+                            border.color: theme.colors.selection
+
+                            Label {
+                                anchors.centerIn: parent
+                                text: modePill.modelData.label
+                                font.pixelSize: 13
+                                font.weight: modePill.active ? Font.DemiBold : Font.Normal
+                                color: modePill.active ? theme.accentForeground : theme.foreground
+                            }
+
+                            MouseArea {
+                                id: modeMouse
+                                anchors.fill: parent
+                                hoverEnabled: true
+                                cursorShape: Qt.PointingHandCursor
+                                onClicked: backend.switchMakaseMode(modePill.modelData.id)
+                            }
+                        }
+                    }
+                }
+            }
+
+            Rectangle {
+                Layout.fillWidth: true
+                Layout.preferredHeight: 1
+                color: theme.colors.selection
+            }
+
+            // PipeWire / Bluetooth Audio Output Switcher (essential for Apple TV HD Bluetooth audio)
+            RowLayout {
+                Layout.fillWidth: true
+                Label {
+                    text: qsTr("Audio Output")
+                    font.pixelSize: 12
+                    font.weight: Font.DemiBold
+                    opacity: 0.7
+                    Layout.fillWidth: true
+                }
+                Button {
+                    text: "↻"
+                    flat: true
+                    onClicked: backend.refreshControlCenter()
+                }
+            }
+
+            ListView {
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                clip: true
+                spacing: 6
+                model: backend.audioSinks
+
+                delegate: Rectangle {
+                    id: sinkRow
+                    required property var modelData
+                    width: ListView.view.width
+                    height: 46
+                    radius: theme.radius > 0 ? Math.min(theme.radius, 10) : 8
+                    color: modelData.active ? theme.accent : (sinkMouse.containsMouse ? theme.colors.selection : (theme.colors.lighter_background || theme.background))
+                    border.width: modelData.active ? 0 : 1
+                    border.color: theme.colors.selection
+
+                    RowLayout {
+                        anchors.fill: parent
+                        anchors.leftMargin: 12
+                        anchors.rightMargin: 12
+                        spacing: 10
+
+                        Label {
+                            text: sinkRow.modelData.bluetooth ? "BT" : "🔊"
+                            font.pixelSize: sinkRow.modelData.bluetooth ? 11 : 14
+                            font.bold: true
+                            font.family: "monospace"
+                            color: sinkRow.modelData.active ? theme.accentForeground : theme.accent
+                        }
+                        Label {
+                            text: sinkRow.modelData.description
+                            font.pixelSize: 12
+                            font.weight: sinkRow.modelData.active ? Font.DemiBold : Font.Normal
+                            color: sinkRow.modelData.active ? theme.accentForeground : theme.foreground
+                            elide: Text.ElideRight
+                            Layout.fillWidth: true
+                        }
+                    }
+
+                    MouseArea {
+                        id: sinkMouse
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: backend.setAudioSink(sinkRow.modelData.name)
+                    }
+                }
+            }
+
+            Rectangle {
+                Layout.fillWidth: true
+                Layout.preferredHeight: 1
+                color: theme.colors.selection
+            }
+
+            // Quick playback info & Quit
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: 8
+                Label {
+                    text: backend.hwLabel
+                    font.family: "monospace"
+                    font.pixelSize: 11
+                    opacity: 0.65
+                    Layout.fillWidth: true
+                }
+                Button {
+                    text: qsTr("Quit")
+                    flat: true
+                    onClicked: Qt.quit()
+                }
+            }
+        }
+    }
+
+    // Auto-hide pointer after 3s idle or during D-pad navigation
+    HoverHandler {
+        id: globalPointerTracker
+        cursorShape: win.cursorHidden ? Qt.BlankCursor : Qt.ArrowCursor
+        onPointChanged: win.wakeCursor()
     }
 }

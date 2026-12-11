@@ -1,9 +1,0 @@
-[Desktop Entry]
-Type=Application
-Name=Stream
-Comment=One line on what it does
-Exec=omarchy-streaming %f
-Icon=omarchy-streaming
-Terminal=false
-Categories=Utility;
-StartupWMClass=omarchy-streaming

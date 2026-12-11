@@ -537,9 +537,28 @@ private slots:
         QVERIFY(resultsList);
         QCOMPARE(resultsList->property("count").toInt(), 0);
         QVERIFY(backend.parseSearchJson(
-            R"({"entries":[{"id":"dQw4w9WgXcQ","title":"Sample Clip","channel":"Demo","duration_string":"1:23","thumbnail":"qrc:/omarchy-streaming.svg"}]})",
+            R"({"entries":[{"id":"dQw4w9WgXcQ","title":"Sample Clip","channel":"Demo","duration_string":"1:23","thumbnail":"qrc:/stream.svg"}]})",
             "demo"));
         QTRY_COMPARE(resultsList->property("count").toInt(), 1);
+
+        // Keyboard-only spatial D-pad navigation: grid -> rail -> grid -> hero -> categories.
+        QCOMPARE(window->property("focusZone").toString(), QString("grid"));
+        QTest::keyClick(window, Qt::Key_Left);
+        QCOMPARE(window->property("focusZone").toString(), QString("rail"));
+        QTest::keyClick(window, Qt::Key_Right);
+        QCOMPARE(window->property("focusZone").toString(), QString("grid"));
+        QTest::keyClick(window, Qt::Key_Up);
+        QCOMPARE(window->property("focusZone").toString(), QString("hero"));
+        QTest::keyClick(window, Qt::Key_Up);
+        QCOMPARE(window->property("focusZone").toString(), QString("categories"));
+
+        // Control Center opens with C and closes cleanly with Escape.
+        auto *cc = window->findChild<QObject *>("controlCenter");
+        QVERIFY(cc);
+        QTest::keyClick(window, 'C');
+        QTRY_VERIFY(cc->property("opened").toBool());
+        QTest::keyClick(window, Qt::Key_Escape);
+        QTRY_VERIFY(!cc->property("visible").toBool());
 
         auto *help = window->findChild<QObject *>("help");
         QVERIFY(help);
@@ -555,4 +574,4 @@ private slots:
 };
 
 QTEST_MAIN(OmarchyStreamingTests)
-#include "omarchy-streaming_tests.moc"
+#include "stream_tests.moc"

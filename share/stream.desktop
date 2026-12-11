@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Stream
+Comment=Fast, theme-native streaming hub for Omarchy desktop and TV
+Exec=stream %f
+Icon=stream
+Terminal=false
+Categories=AudioVideo;Video;Player;
+StartupWMClass=stream

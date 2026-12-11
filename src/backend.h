@@ -32,6 +32,9 @@ class Backend : public QObject {
     Q_PROPERTY(QString statusMessage READ statusMessage NOTIFY statusMessageChanged)
     Q_PROPERTY(QString hwLabel READ hwLabel CONSTANT)
     Q_PROPERTY(bool siriRemoteConnected READ siriRemoteConnected NOTIFY siriRemoteChanged)
+    Q_PROPERTY(bool tvMode READ tvMode WRITE setTvMode NOTIFY tvModeChanged)
+    Q_PROPERTY(QString makaseMode READ makaseMode NOTIFY makaseModeChanged)
+    Q_PROPERTY(QVariantList audioSinks READ audioSinks NOTIFY audioSinksChanged)
 
 public:
     explicit Backend(QObject *parent = nullptr, const QString &historyPath = {});
@@ -58,6 +61,9 @@ public:
     QString statusMessage() const { return m_statusMessage; }
     QString hwLabel() const { return m_hwLabel; }
     bool siriRemoteConnected() const { return m_siriRemoteConnected; }
+    bool tvMode() const { return m_tvMode; }
+    QString makaseMode() const { return m_makaseMode; }
+    QVariantList audioSinks() const { return m_audioSinks; }
 
     Q_INVOKABLE void searchYouTube(const QString &query);
     Q_INVOKABLE void loadCategory(const QString &category);
@@ -82,6 +88,10 @@ public:
     Q_INVOKABLE void clearResults();
     Q_INVOKABLE void launchNetflix();
     Q_INVOKABLE void launchYouTubeWeb();
+    Q_INVOKABLE void setTvMode(bool on);
+    Q_INVOKABLE void refreshControlCenter();
+    Q_INVOKABLE void setAudioSink(const QString &sinkName);
+    Q_INVOKABLE void switchMakaseMode(const QString &mode);
     Q_INVOKABLE QString formatTime(double seconds) const;
 
     // Test helpers: parse raw yt-dlp JSON or YouTube HTML directly without network.
@@ -101,6 +111,9 @@ signals:
     void streamReady(const QString &videoUrl, const QString &audioUrl);
     void statusMessageChanged();
     void siriRemoteChanged();
+    void tvModeChanged();
+    void makaseModeChanged();
+    void audioSinksChanged();
     void playbackStateReported(bool playing, bool paused, double durationSec);
     void mprisPlayPause();
     void mprisStop();
@@ -157,4 +170,7 @@ private:
     QString m_statusMessage;
     QString m_hwLabel;
     bool m_siriRemoteConnected = false;
+    bool m_tvMode = false;
+    QString m_makaseMode;
+    QVariantList m_audioSinks;
 };

@@ -68,16 +68,35 @@ Backend::Backend(QObject *parent, const QString &historyPath)
       m_nam(new QNetworkAccessManager(this)),
       m_historyPath(historyPath.isEmpty()
                         ? QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation)
-                              + "/omarchy-streaming/history.json"
+                              + "/stream/history.json"
                         : historyPath),
       m_servicesPath(historyPath.isEmpty()
                          ? QStandardPaths::writableLocation(QStandardPaths::GenericConfigLocation)
-                               + "/omarchy-streaming/services.json"
+                               + "/stream/services.json"
                          : QFileInfo(historyPath).dir().filePath("services.json")),
       m_feedCachePath(historyPath.isEmpty()
                           ? QStandardPaths::writableLocation(QStandardPaths::CacheLocation)
                                 + "/feeds.json"
                           : QFileInfo(historyPath).dir().filePath("feeds.json")) {
+    // One-time seamless migration from legacy omarchy-streaming config/data paths.
+    if (historyPath.isEmpty()) {
+        const QString legacyCfg = QStandardPaths::writableLocation(QStandardPaths::GenericConfigLocation)
+                                  + "/omarchy-streaming/services.json";
+        if (!QFileInfo::exists(m_servicesPath) && QFileInfo::exists(legacyCfg)) {
+            QDir().mkpath(QFileInfo(m_servicesPath).absolutePath());
+            QFile::copy(legacyCfg, m_servicesPath);
+        }
+        const QString legacyHist = QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation)
+                                   + "/omarchy-streaming/history.json";
+        if (!QFileInfo::exists(m_historyPath) && QFileInfo::exists(legacyHist)) {
+            QDir().mkpath(QFileInfo(m_historyPath).absolutePath());
+            QFile::copy(legacyHist, m_historyPath);
+        }
+        // Detect current Makase mode if present.
+        QFile mf(QDir::homePath() + "/.local/state/makase/current-mode");
+        if (mf.open(QIODevice::ReadOnly | QIODevice::Text))
+            m_makaseMode = QString::fromUtf8(mf.readAll()).trimmed();
+    }
     const QString arch = QSysInfo::currentCpuArchitecture();
     const int ram = readTotalRamMb();
     const bool lowRam = (ram > 0 && ram <= 2500);
@@ -1045,6 +1064,96 @@ QString Backend::themedIcon(const QString &qrcPath, const QString &primaryHex,
     svg.replace("#000000", darkerHex, Qt::CaseInsensitive);
 
     return QStringLiteral("data:image/svg+xml;base64,") + QString::fromLatin1(svg.toUtf8().toBase64());
+}
+
+void Backend::setTvMode(bool on) {
+    if (m_tvMode == on)
+        return;
+    m_tvMode = on;
+    emit tvModeChanged();
+}
+
+void Backend::refreshControlCenter() {
+    // Read active Makase mode (~/.local/state/makase/current-mode).
+    QString mode;
+    QFile mf(QDir::homePath() + "/.local/state/makase/current-mode");
+    if (mf.open(QIODevice::ReadOnly | QIODevice::Text))
+        mode = QString::fromUtf8(mf.readAll()).trimmed();
+    if (mode != m_makaseMode) {
+        m_makaseMode = mode;
+        emit makaseModeChanged();
+    }
+
+    // Query PipeWire / PulseAudio sinks via pactl (lightweight, on-demand only).
+    const QString pactl = QStandardPaths::findExecutable("pactl");
+    if (pactl.isEmpty())
+        return;
+
+    auto *proc = new QProcess(this);
+    connect(proc, &QProcess::finished, this, [this, proc](int exitCode, QProcess::ExitStatus status) {
+        const QByteArray out = proc->readAllStandardOutput();
+        proc->deleteLater();
+        if (status != QProcess::NormalExit || exitCode != 0)
+            return;
+
+        QString defaultSink;
+        {
+            QProcess def;
+            def.start("pactl", {"get-default-sink"});
+            if (def.waitForFinished(500))
+                defaultSink = QString::fromUtf8(def.readAllStandardOutput()).trimmed();
+        }
+
+        QVariantList sinks;
+        const QJsonDocument doc = QJsonDocument::fromJson(out);
+        if (doc.isArray()) {
+            for (const QJsonValue &v : doc.array()) {
+                const QJsonObject obj = v.toObject();
+                const QString name = obj.value("name").toString();
+                QString desc = obj.value("description").toString();
+                if (desc.isEmpty())
+                    desc = name;
+                if (name.isEmpty())
+                    continue;
+                QVariantMap item;
+                item.insert("name", name);
+                item.insert("description", desc);
+                item.insert("active", name == defaultSink);
+                item.insert("bluetooth", name.contains("bluez", Qt::CaseInsensitive));
+                sinks.append(item);
+            }
+        }
+        m_audioSinks = sinks;
+        emit audioSinksChanged();
+    });
+    proc->start(pactl, {"-f", "json", "list", "sinks"});
+}
+
+void Backend::setAudioSink(const QString &sinkName) {
+    if (sinkName.isEmpty())
+        return;
+    const QString pactl = QStandardPaths::findExecutable("pactl");
+    if (pactl.isEmpty())
+        return;
+    QProcess::startDetached(pactl, {"set-default-sink", sinkName});
+    for (int i = 0; i < m_audioSinks.size(); ++i) {
+        QVariantMap s = m_audioSinks[i].toMap();
+        s.insert("active", s.value("name").toString() == sinkName);
+        m_audioSinks[i] = s;
+    }
+    emit audioSinksChanged();
+}
+
+void Backend::switchMakaseMode(const QString &mode) {
+    if (mode.isEmpty())
+        return;
+    const QString makase = QStandardPaths::findExecutable("makase");
+    if (!makase.isEmpty()) {
+        QProcess::startDetached(makase, {"mode", mode, "--apply"});
+    }
+    m_makaseMode = mode;
+    emit makaseModeChanged();
+    setTvMode(mode == QStringLiteral("tv"));
 }
 
 QString Backend::formatTime(double seconds) const {

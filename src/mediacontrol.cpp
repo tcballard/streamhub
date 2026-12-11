@@ -13,7 +13,7 @@
 
 namespace {
 
-constexpr const char *kMprisService = "org.mpris.MediaPlayer2.omarchy-streaming";
+constexpr const char *kMprisService = "org.mpris.MediaPlayer2.stream";
 constexpr const char *kMprisPath = "/org/mpris/MediaPlayer2";
 
 } // namespace
@@ -76,7 +76,7 @@ void MediaControl::updateInhibit(bool active) {
         QDBusMessage msg = QDBusMessage::createMethodCall(
             "org.freedesktop.ScreenSaver", "/ScreenSaver",
             "org.freedesktop.ScreenSaver", "Inhibit");
-        msg << QStringLiteral("omarchy-streaming") << QStringLiteral("Playing video");
+        msg << QStringLiteral("stream") << QStringLiteral("Playing video");
         QDBusPendingCall call = bus.asyncCall(msg);
         auto *watcher = new QDBusPendingCallWatcher(call, this);
         connect(watcher, &QDBusPendingCallWatcher::finished, this, [this, watcher] {
