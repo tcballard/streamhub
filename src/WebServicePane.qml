@@ -17,24 +17,18 @@ Item {
         profile: WebEngineProfile {
             storageName: "omarchy-streaming"
             offTheRecord: false
-            httpUserAgent: "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+            persistentCookiesPolicy: WebEngineProfile.ForcePersistentCookies
+            httpUserAgent: "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36"
         }
 
         userScripts: [
             WebEngineScript {
-                name: "omarchy-tv-polish"
+                name: "streamhub-tv-polish"
                 injectionPoint: WebEngineScript.DocumentReady
                 worldId: WebEngineScript.MainWorld
                 sourceCode: "(() => {
                     const style = document.createElement('style');
-                    style.textContent = `
-                        ::-webkit-scrollbar { display: none !important; width: 0 !important; height: 0 !important; }
-                        * { scrollbar-width: none !important; }
-                        #onetrust-banner-sdk, .onetrust-pc-dark-filter, [data-testid='cookie-banner'],
-                        .cookie-banner, .bbccookies-banner, .app-download-banner {
-                            display: none !important;
-                        }
-                    `;
+                    style.textContent = '::-webkit-scrollbar { display: none !important; width: 0 !important; height: 0 !important; } * { scrollbar-width: none !important; }';
                     document.head && document.head.appendChild(style);
                 })();"
             }
@@ -43,7 +37,13 @@ Item {
         settings.fullScreenSupportEnabled: true
         settings.playbackRequiresUserGesture: false
         settings.pluginsEnabled: true
+        settings.javascriptEnabled: true
         settings.javascriptCanOpenWindows: true
+        settings.localStorageEnabled: true
+
+        onNewWindowRequested: (request) => {
+            request.openIn(webView)
+        }
 
         onFullScreenRequested: (request) => {
             request.accept()
