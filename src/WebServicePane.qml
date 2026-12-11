@@ -1,25 +1,28 @@
 import QtQuick
+import QtQuick.Controls
 import QtWebEngine
 
-Item {
+Rectangle {
     id: root
+    color: "#000000"
     property string serviceName: ""
     property string serviceUrl: ""
+    property bool initialLoaded: false
     signal requestClose()
     signal requestFullscreen(bool on)
+
+    onServiceUrlChanged: {
+        initialLoaded = false
+    }
 
     WebEngineView {
         id: webView
         anchors.fill: parent
         url: root.serviceUrl
         backgroundColor: "#000000"
-
-        profile: WebEngineProfile {
-            storageName: "streamhub"
-            offTheRecord: false
-            persistentCookiesPolicy: WebEngineProfile.ForcePersistentCookies
-            httpUserAgent: "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36"
-        }
+        profile: webProfile
+        opacity: root.initialLoaded ? 1.0 : 0.0
+        Behavior on opacity { NumberAnimation { duration: 200; easing.type: Easing.OutCubic } }
 
         settings.fullScreenSupportEnabled: true
         settings.playbackRequiresUserGesture: false
@@ -29,26 +32,9 @@ Item {
         settings.localStorageEnabled: true
 
         onLoadingChanged: (loadRequest) => {
-            if (loadRequest.status === WebEngineView.LoadSucceededStatus) {
-                webView.runJavaScript(
-                    "(() => { if (!document.getElementById('streamhub-css')) {"
-                    + "let css = '::-webkit-scrollbar{display:none!important;width:0!important;height:0!important;}*{scrollbar-width:none!important;}';"
-                    + "if (location.hostname.endsWith('bbc.co.uk') && location.pathname.startsWith('/iplayer')) {"
-                    + "  css += '#orbit-header,#orb-banner,#orb-footer,.orbit-footer{display:none!important;}';"
-                    + "}"
-                    + "const s = document.createElement('style'); s.id = 'streamhub-css'; s.textContent = css;"
-                    + "document.head && document.head.appendChild(s); }"
-                    + "if (!window.__streamhubAutoFs) {"
-                    + "  window.__streamhubAutoFs = true;"
-                    + "  document.addEventListener('play', (e) => {"
-                    + "    const v = e.target;"
-                    + "    if (!v || v.tagName !== 'VIDEO' || document.fullscreenElement) return;"
-                    + "    if (v.muted || (v.videoWidth && v.videoWidth < 320)) return;"
-                    + "    const target = v.closest('#smp-wrapper, .p_playerContainer, .webPlayerUIContainer, .watch-video, [data-testid=\"player-container\"]') || v;"
-                    + "    if (target && target.requestFullscreen) target.requestFullscreen().catch(() => {});"
-                    + "  }, true);"
-                    + "} })();"
-                )
+            if (loadRequest.status === WebEngineView.LoadSucceededStatus
+                || loadRequest.status === WebEngineView.LoadFailedStatus) {
+                root.initialLoaded = true
             }
         }
 
@@ -60,6 +46,16 @@ Item {
             request.accept()
             root.requestFullscreen(request.toggleOn)
         }
+    }
+
+    // Smooth dark loading stage until initial CSS-stripped page is ready (no BBC header flash)
+    BusyIndicator {
+        anchors.centerIn: parent
+        running: !root.initialLoaded
+        visible: !root.initialLoaded
+        implicitWidth: 32
+        implicitHeight: 32
+        z: 8
     }
 
     // Subtle 2px edge loading hairline (no browser toolbar)
