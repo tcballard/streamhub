@@ -49,6 +49,7 @@ ApplicationWindow {
         target: backend
         function onResultsChanged() {
             win.selectedIndex = backend.results.length > 0 ? 0 : -1
+            resultsGrid.positionViewAtBeginning()
         }
         function onPlayingChanged() {
             if (backend.playing) {
@@ -585,7 +586,7 @@ ApplicationWindow {
                     // Background artwork
                     Image {
                         anchors.fill: parent
-                        source: win.featuredVideo && win.featuredVideo.thumbnail ? win.featuredVideo.thumbnail : ""
+                        source: win.featuredVideo ? (win.featuredVideo.heroThumbnail || win.featuredVideo.thumbnail || "") : ""
                         fillMode: Image.PreserveAspectCrop
                         asynchronous: true
                         smooth: true

@@ -64,7 +64,8 @@ void collectVideoRenderers(const QJsonValue &val, QVariantList &out, int limit) 
                 item.insert("channel", channel);
                 item.insert("duration", duration);
                 item.insert("views", views);
-                item.insert("thumbnail", QString("https://i.ytimg.com/vi/%1/hqdefault.jpg").arg(id));
+                item.insert("thumbnail", QString("https://i.ytimg.com/vi/%1/mqdefault.jpg").arg(id));
+                item.insert("heroThumbnail", QString("https://i.ytimg.com/vi/%1/hqdefault.jpg").arg(id));
                 item.insert("url", QString("https://www.youtube.com/watch?v=%1").arg(id));
                 out.append(item);
                 return;
@@ -140,9 +141,11 @@ QByteArray InnerTube::buildBrowsePayload(const QString &browseId) {
 }
 
 QByteArray InnerTube::buildSearchPayload(const QString &query) {
+    // ANDROID_VR returns ~60 KB JSON vs ~785 KB for WEB (13x smaller & faster).
     QJsonObject client;
-    client.insert("clientName", "WEB");
-    client.insert("clientVersion", "2.20250101.00.00");
+    client.insert("clientName", "ANDROID_VR");
+    client.insert("clientVersion", "1.60.19");
+    client.insert("androidSdkVersion", 32);
     client.insert("hl", "en");
     client.insert("gl", "US");
 

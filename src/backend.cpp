@@ -152,6 +152,11 @@ Backend::Backend(QObject *parent, const QString &historyPath)
     loadHistory();
     loadFeedCache();
 
+    // Pre-warm TLS to YouTube so the first search/play skips handshake latency.
+    if (historyPath.isEmpty()) {
+        m_nam->connectToHostEncrypted(QStringLiteral("www.youtube.com"), 443);
+    }
+
     // Pre-populate frame 1 immediately from disk cache on real app launch.
     if (historyPath.isEmpty()) {
         const QString initialCat = m_cookieBrowser.isEmpty() ? QStringLiteral("Trending") : QStringLiteral("Home");
@@ -279,8 +284,7 @@ void Backend::startFastSearch(const QString &query, const QString &cacheKey) {
     QNetworkRequest req(QUrl("https://www.youtube.com/youtubei/v1/search?prettyPrint=false"));
     req.setHeader(QNetworkRequest::ContentTypeHeader, "application/json");
     req.setRawHeader("User-Agent",
-                     "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36");
-    req.setRawHeader("Origin", "https://www.youtube.com");
+                     "com.google.android.apps.youtube.vr.oculus/1.60.19 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip");
     req.setRawHeader("Accept-Language", "en-US,en;q=0.9");
 
     m_searchReply = m_nam->post(req, InnerTube::buildSearchPayload(query));
