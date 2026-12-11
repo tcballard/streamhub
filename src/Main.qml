@@ -12,7 +12,7 @@ ApplicationWindow {
     minimumHeight: 420
     visible: true
     visibility: backend.tvMode ? Window.FullScreen : Window.AutomaticVisibility
-    title: "Stream"
+    title: "StreamHub"
     color: theme.background
 
     Material.theme: theme.light ? Material.Light : Material.Dark
@@ -769,7 +769,7 @@ ApplicationWindow {
                             Label {
                                 text: win.featuredVideo
                                       ? win.featuredVideo.title
-                                      : qsTr("Stream")
+                                      : qsTr("StreamHub")
                                 font.pixelSize: 26
                                 font.weight: Font.Bold
                                 maximumLineCount: 2

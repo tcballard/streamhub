@@ -2,7 +2,7 @@
     <qresource prefix="/">
         <file alias="Main.qml">Main.qml</file>
         <file alias="WebServicePane.qml">WebServicePane.qml</file>
-        <file alias="omastream.svg">../share/omastream.svg</file>
+        <file alias="streamhub.svg">../share/streamhub.svg</file>
         <file alias="icons/youtube.svg">../share/icons/youtube.svg</file>
         <file alias="icons/netflix.svg">../share/icons/netflix.svg</file>
         <file alias="icons/prime.svg">../share/icons/prime.svg</file>

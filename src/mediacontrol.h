@@ -58,8 +58,8 @@ public:
     bool canQuit() const { return true; }
     bool canRaise() const { return false; }
     bool hasTrackList() const { return false; }
-    QString identity() const { return QStringLiteral("Stream"); }
-    QString desktopEntry() const { return QStringLiteral("omastream"); }
+    QString identity() const { return QStringLiteral("StreamHub"); }
+    QString desktopEntry() const { return QStringLiteral("streamhub"); }
     QStringList supportedUriSchemes() const { return {"http", "https"}; }
     QStringList supportedMimeTypes() const { return {"video/mp4", "video/webm"}; }
 

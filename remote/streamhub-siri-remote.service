@@ -1,10 +1,10 @@
 [Unit]
-Description=Stream Apple Siri Remote BLE HID -> uinput Daemon
+Description=StreamHub Apple Siri Remote BLE HID -> uinput Daemon
 After=bluetooth.target
 
 [Service]
 Type=simple
-ExecStart=%h/.local/bin/stream-siri-remote
+ExecStart=/usr/bin/streamhub-siri-remote
 Restart=always
 RestartSec=3
 

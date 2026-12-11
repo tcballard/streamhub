@@ -56,6 +56,7 @@ void configureWebEngineEnvironment() {
             "/opt/vivaldi/WidevineCdm/_platform_specific/linux_x64/libwidevinecdm.so",
             "/usr/lib/qt6/plugins/ppapi/libwidevinecdm.so",
             "/opt/WidevineCdm/_platform_specific/linux_arm64/libwidevinecdm.so",
+            home + "/.local/share/streamhub/widevine/libwidevinecdm.so",
             home + "/.local/share/stream/widevine/libwidevinecdm.so",
             home + "/.local/share/omarchy-streaming/widevine/libwidevinecdm.so",
         };
@@ -74,7 +75,7 @@ void configureWebEngineEnvironment() {
 #endif
 
 QByteArray renderThemedIconSvg(const Theme &theme) {
-    QFile tmpl(":/omastream.svg");
+    QFile tmpl(":/streamhub.svg");
     if (!tmpl.open(QIODevice::ReadOnly))
         return {};
     QString svg = QString::fromUtf8(tmpl.readAll());
@@ -89,7 +90,7 @@ void syncThemedIcon(QGuiApplication &app, const Theme &theme) {
         return;
 
     const QString iconPath = QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation)
-                             + "/icons/hicolor/scalable/apps/omastream.svg";
+                             + "/icons/hicolor/scalable/apps/streamhub.svg";
     if (QDir().mkpath(QFileInfo(iconPath).absolutePath())) {
         QFile out(iconPath);
         if (out.open(QIODevice::WriteOnly | QIODevice::Truncate))
@@ -137,16 +138,16 @@ int main(int argc, char *argv[]) {
 
     QGuiApplication app(argc, argv);
     std::setlocale(LC_NUMERIC, "C");
-    app.setApplicationName("omastream");
+    app.setApplicationName("streamhub");
     app.setApplicationVersion("0.1.0");
 
     qmlRegisterType<MpvItem>("OmarchyStreaming", 1, 0, "MpvItem");
 
-    // Matches the window to omastream.desktop, so the compositor (Wayland app_id)
+    // Matches the window to streamhub.desktop, so the compositor (Wayland app_id)
     // and the launcher pick up the installed icon. The compiled-in copy covers
     // a run from build/, and needs qt6-svg's icon engine.
-    app.setDesktopFileName("omastream");
-    app.setWindowIcon(QIcon::fromTheme("omastream", QIcon(":/omastream.svg")));
+    app.setDesktopFileName("streamhub");
+    app.setWindowIcon(QIcon::fromTheme("streamhub", QIcon(":/streamhub.svg")));
 
     QQuickStyle::setStyle("Material");
 

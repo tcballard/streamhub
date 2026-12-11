@@ -1,9 +1,9 @@
 [Desktop Entry]
 Type=Application
-Name=Stream
+Name=StreamHub
 Comment=Fast, theme-native streaming hub for Omarchy desktop and TV
-Exec=omastream %f
-Icon=omastream
+Exec=streamhub %f
+Icon=streamhub
 Terminal=false
 Categories=AudioVideo;Video;Player;
-StartupWMClass=omastream
+StartupWMClass=streamhub

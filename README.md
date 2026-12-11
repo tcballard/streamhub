@@ -1,25 +1,32 @@
-# Omarchy Streaming
+# StreamHub
 
-Native C++ / Qt Quick streaming hub for Omarchy (`x86_64` and `aarch64` / Omarchy A), with an **embedded in-window `libmpv` video player** for YouTube and bundled DRM launchers for Netflix.
+![StreamHub](share/screenshot.png)
+
+A fast, zero-Python, theme-native media streaming hub for **Omarchy** desktops (`x86_64`) and **Omarchy A / OrchardTV** (`aarch64` — Apple TV HD, iPad, iPhone). Built in C++ and Qt Quick with an embedded `libmpv` OpenGL video player and pure-C++ YouTube InnerTube engine.
 
 ## Features
 
-- **In-window YouTube playback (`libmpv` + `yt-dlp`)**: Search YouTube directly inside the app and play videos in the same window with hardware decoding (`hwdec=auto-safe`), OpenGL FBO rendering, and adaptive resolution/memory limits (1080p on desktop `x86_64`, 720p + 32 MB demuxer cap on low-RAM `aarch64` devices like the Apple TV HD).
-- **Netflix launcher**: Opens Netflix as a frameless Wayland Chromium `--app` window (isolated profile + VA-API decode) on `x86_64`, or Kodi on `aarch64` when installed.
-- **Omarchy native look & feel**: Follows `~/.local/state/omarchy/current/theme/colors.toml`, Hyprland corner radius, and Omarchy language settings live.
-- **Apple Siri Remote BLE daemon (`remote/`)**: Zero-dependency Python 3 `hidraw -> uinput` daemon mapping D-pad, Select, Menu, Play/Pause, Volume, and Hold-Mic (Superwhisper voice hook).
+- **Pure C++ YouTube engine (zero Python / zero `yt-dlp`)**: Direct InnerTube search (`ANDROID_VR`), signed-in Home / Subscriptions / Watch Later feeds (via Chromium/Chrome/Firefox cookie reader), hover/focus stream pre-resolution, and sub-second embedded `libmpv` playback.
+- **In-window cinema player**: Custom hover-preview scrub bar, `CC` WebVTT captions (`S`), quality picker (`1080p` / `720p` / `480p`), playback speed (`0.5×`–`2×`), optional **SponsorBlock** auto-skip, Continue Watching resume, Up Next autoplay, MPRIS2 media controls, and automatic screen-sleep inhibition.
+- **Multi-service hub**: Embeds **Netflix, Prime Video, Disney+, Max, BBC iPlayer** (plus toggleable Apple TV+, Twitch, Paramount+, ITVX, Plex, Jellyfin, and custom services via the `+` Services Manager) full-bleed inside the window using optional `Qt6::WebEngineQuick` + Widevine CDM on desktop, with graceful low-RAM fallback on 2 GB `aarch64`.
+- **tvOS 10-foot living-room UX**: Full spatial D-pad navigation across all zones, `--tv` / Makase `tv` mode auto-fullscreen, slide-over **Control Center** (`C`) with PipeWire / Bluetooth audio output switching and Makase mode switching, and a 23 KB C++ **Apple Siri Remote** BLE daemon (`streamhub-siri-remote`).
+- **Omarchy native**: Live theme reactivity (`colors.toml`, Hyprland corner radius, theme-tinted service icons & Monologue-style app icon) and live i18n.
 
-## Keyboard Shortcuts
+## Keyboard & Remote Shortcuts
 
 | Key | Action |
 | --- | --- |
-| `/` | Focus YouTube search |
-| `↑` / `↓` | Select video result |
-| `Enter` | Play selected video inside window |
-| `Space` | Play / Pause |
-| `←` / `→` | Seek -10s / +10s |
+| `/` | Search YouTube |
+| `← / → / ↑ / ↓` | Spatial D-pad navigation (or seek ±5s / volume ±5% while playing) |
+| `Enter` | Play / activate focused item |
+| `Space` / `K` | Play / Pause |
+| `J` / `L` | Seek -10s / +10s |
+| `S` | Toggle captions (`CC`) |
+| `[` / `]` | Slower / faster playback speed |
+| `M` | Mute / unmute |
 | `F` | Toggle fullscreen |
-| `Esc` | Stop playback / clear search / close popup |
+| `C` | Open Control Center (Audio Output & Display Mode) |
+| `Esc` | Step back (Overlays → Player → Grid → Left Rail) |
 | `?` | Show shortcuts |
 | `Q` | Quit |
 
@@ -31,19 +38,16 @@ Native C++ / Qt Quick streaming hub for Omarchy (`x86_64` and `aarch64` / Omarch
 cmake --install build --prefix ~/.local
 ```
 
-### Dependencies
-
-- `qt6-base`, `qt6-declarative`, `mpv` (`libmpv`), `yt-dlp`
-- Optional: `chromium` (Netflix web app), `python` (Siri Remote daemon)
+Launch in desktop mode with `streamhub`, or fullscreen 10-foot TV mode with `streamhub --tv`.
 
 ## Siri Remote Daemon (Optional)
 
 ```bash
-# Inspect raw HID reports from a paired Siri Remote
-./remote/siri_remote_daemon.py --inspect
+# Inspect raw HID reports from a paired Apple Siri Remote
+streamhub-siri-remote --inspect
 
 # Run as a user service
 mkdir -p ~/.config/systemd/user
-cp remote/omarchy-siri-remote.service ~/.config/systemd/user/
-systemctl --user enable --now omarchy-siri-remote.service
+cp remote/streamhub-siri-remote.service ~/.config/systemd/user/
+systemctl --user enable --now streamhub-siri-remote.service
 ```

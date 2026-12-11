@@ -553,7 +553,7 @@ private slots:
         QVERIFY(resultsList);
         QCOMPARE(resultsList->property("count").toInt(), 0);
         QVERIFY(backend.parseSearchJson(
-            R"({"entries":[{"id":"dQw4w9WgXcQ","title":"Sample Clip","channel":"Demo","duration_string":"1:23","thumbnail":"qrc:/omastream.svg"}]})",
+            R"({"entries":[{"id":"dQw4w9WgXcQ","title":"Sample Clip","channel":"Demo","duration_string":"1:23","thumbnail":"qrc:/streamhub.svg"}]})",
             "demo"));
         QTRY_COMPARE(resultsList->property("count").toInt(), 1);
 
@@ -590,4 +590,4 @@ private slots:
 };
 
 QTEST_MAIN(OmarchyStreamingTests)
-#include "omastream_tests.moc"
+#include "streamhub_tests.moc"
