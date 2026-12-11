@@ -1,0 +1,223 @@
+#include "innertube.h"
+
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QRegularExpression>
+#include <QUrl>
+#include <QUrlQuery>
+#include <QVariantMap>
+
+namespace {
+
+QString readText(const QJsonObject &obj) {
+    if (obj.contains("simpleText"))
+        return obj.value("simpleText").toString();
+    const QJsonArray runs = obj.value("runs").toArray();
+    QString out;
+    for (const QJsonValue &r : runs)
+        out += r.toObject().value("text").toString();
+    return out;
+}
+
+void collectVideoRenderers(const QJsonValue &val, QVariantList &out, int limit) {
+    if (out.size() >= limit)
+        return;
+
+    if (val.isArray()) {
+        const QJsonArray arr = val.toArray();
+        for (const QJsonValue &elem : arr) {
+            collectVideoRenderers(elem, out, limit);
+            if (out.size() >= limit)
+                return;
+        }
+        return;
+    }
+
+    if (!val.isObject())
+        return;
+
+    const QJsonObject obj = val.toObject();
+    for (const char *key : {"videoRenderer", "gridVideoRenderer", "playlistVideoRenderer", "compactVideoRenderer"}) {
+        if (obj.contains(key)) {
+            const QJsonObject vr = obj.value(key).toObject();
+            const QString id = vr.value("videoId").toString();
+            if (!id.isEmpty()) {
+                const QString title = readText(vr.value("title").toObject());
+                QString channel = readText(vr.value("ownerText").toObject());
+                if (channel.isEmpty())
+                    channel = readText(vr.value("shortBylineText").toObject());
+                if (channel.isEmpty())
+                    channel = readText(vr.value("longBylineText").toObject());
+                QString duration = readText(vr.value("lengthText").toObject());
+                if (duration.isEmpty())
+                    duration = QStringLiteral("LIVE");
+                QString views = readText(vr.value("shortViewCountText").toObject());
+                if (views.isEmpty())
+                    views = readText(vr.value("viewCountText").toObject());
+
+                QVariantMap item;
+                item.insert("id", id);
+                item.insert("title", title.isEmpty() ? QStringLiteral("Untitled") : title);
+                item.insert("channel", channel);
+                item.insert("duration", duration);
+                item.insert("views", views);
+                item.insert("thumbnail", QString("https://i.ytimg.com/vi/%1/hqdefault.jpg").arg(id));
+                item.insert("url", QString("https://www.youtube.com/watch?v=%1").arg(id));
+                out.append(item);
+                return;
+            }
+        }
+    }
+
+    for (auto it = obj.begin(); it != obj.end(); ++it) {
+        collectVideoRenderers(it.value(), out, limit);
+        if (out.size() >= limit)
+            return;
+    }
+}
+
+} // namespace
+
+QString InnerTube::extractVideoId(const QString &urlOrId) {
+    const QString s = urlOrId.trimmed();
+    if (s.size() == 11 && !s.contains('/') && !s.contains('.'))
+        return s;
+
+    const QUrl url(s);
+    if (url.isValid()) {
+        const QString v = QUrlQuery(url).queryItemValue("v");
+        if (!v.isEmpty())
+            return v;
+        if (url.host().contains("youtu.be")) {
+            const QString seg = url.path().section('/', 1, 1);
+            if (!seg.isEmpty())
+                return seg;
+        }
+        static const QRegularExpression shortsRe("/(?:shorts|embed|live)/([A-Za-z0-9_-]{11})");
+        const auto m = shortsRe.match(url.path());
+        if (m.hasMatch())
+            return m.captured(1);
+    }
+    return {};
+}
+
+QByteArray InnerTube::buildPlayerPayload(const QString &videoId) {
+    QJsonObject client;
+    client.insert("clientName", "ANDROID_VR");
+    client.insert("clientVersion", "1.60.19");
+    client.insert("androidSdkVersion", 32);
+    client.insert("hl", "en");
+    client.insert("gl", "US");
+
+    QJsonObject context;
+    context.insert("client", client);
+
+    QJsonObject root;
+    root.insert("videoId", videoId);
+    root.insert("context", context);
+    root.insert("contentCheckOk", true);
+    root.insert("racyCheckOk", true);
+    return QJsonDocument(root).toJson(QJsonDocument::Compact);
+}
+
+QByteArray InnerTube::buildBrowsePayload(const QString &browseId) {
+    QJsonObject client;
+    client.insert("clientName", "WEB");
+    client.insert("clientVersion", "2.20250101.00.00");
+    client.insert("hl", "en");
+    client.insert("gl", "US");
+
+    QJsonObject context;
+    context.insert("client", client);
+
+    QJsonObject root;
+    root.insert("browseId", browseId);
+    root.insert("context", context);
+    return QJsonDocument(root).toJson(QJsonDocument::Compact);
+}
+
+ResolvedStream InnerTube::parsePlayerJson(const QByteArray &json, int maxHeight) {
+    ResolvedStream out;
+    const QJsonDocument doc = QJsonDocument::fromJson(json);
+    if (!doc.isObject()) {
+        out.error = QStringLiteral("Invalid player response");
+        return out;
+    }
+
+    const QJsonObject root = doc.object();
+    const QJsonObject status = root.value("playabilityStatus").toObject();
+    if (status.value("status").toString() != "OK") {
+        out.error = status.value("reason").toString(status.value("status").toString());
+        return out;
+    }
+
+    const QJsonObject sd = root.value("streamingData").toObject();
+    if (sd.contains("hlsManifestUrl")) {
+        out.hlsUrl = sd.value("hlsManifestUrl").toString();
+    }
+
+    int bestVideoHeight = -1;
+    int bestVideoBitrate = -1;
+    bool bestVideoIsAvc = false;
+    int bestAudioBitrate = -1;
+
+    const QJsonArray adaptive = sd.value("adaptiveFormats").toArray();
+    for (const QJsonValue &v : adaptive) {
+        const QJsonObject f = v.toObject();
+        const QString url = f.value("url").toString();
+        if (url.isEmpty())
+            continue;
+        const QString mime = f.value("mimeType").toString();
+        const int bitrate = f.value("bitrate").toInt();
+
+        if (mime.startsWith("video/")) {
+            const int h = f.value("height").toInt();
+            if (h <= 0 || h > maxHeight)
+                continue;
+            // Prefer H.264 (avc1) for universal VA-API / A8 hardware decode, then highest resolution & bitrate.
+            const bool isAvc = mime.contains("avc1");
+            const bool better = (h > bestVideoHeight)
+                                || (h == bestVideoHeight && isAvc && !bestVideoIsAvc)
+                                || (h == bestVideoHeight && isAvc == bestVideoIsAvc && bitrate > bestVideoBitrate);
+            if (better) {
+                bestVideoHeight = h;
+                bestVideoBitrate = bitrate;
+                bestVideoIsAvc = isAvc;
+                out.videoUrl = url;
+            }
+        } else if (mime.startsWith("audio/")) {
+            if (bitrate > bestAudioBitrate) {
+                bestAudioBitrate = bitrate;
+                out.audioUrl = url;
+            }
+        }
+    }
+
+    // Fallback to muxed formats if adaptive had nothing.
+    if (out.videoUrl.isEmpty()) {
+        const QJsonArray formats = sd.value("formats").toArray();
+        int bestMuxedH = -1;
+        for (const QJsonValue &v : formats) {
+            const QJsonObject f = v.toObject();
+            const QString url = f.value("url").toString();
+            const int h = f.value("height").toInt();
+            if (!url.isEmpty() && h <= maxHeight && h > bestMuxedH) {
+                bestMuxedH = h;
+                out.videoUrl = url;
+                out.audioUrl.clear();
+            }
+        }
+    }
+
+    return out;
+}
+
+QVariantList InnerTube::parseBrowseJson(const QByteArray &json, int limit) {
+    const QJsonDocument doc = QJsonDocument::fromJson(json);
+    if (!doc.isObject())
+        return {};
+    QVariantList out;
+    collectVideoRenderers(doc.object(), out, limit);
+    return out;
+}

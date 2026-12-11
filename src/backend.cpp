@@ -1,4 +1,5 @@
 #include "backend.h"
+#include "innertube.h"
 
 #include <QColor>
 #include <QDesktopServices>
@@ -9,6 +10,7 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QNetworkRequest>
+#include <QProcess>
 #include <QRegularExpression>
 #include <QStandardPaths>
 #include <QSysInfo>
@@ -80,8 +82,8 @@ Backend::Backend(QObject *parent, const QString &historyPath)
     const int ram = readTotalRamMb();
     const bool lowRam = (ram > 0 && ram <= 2500);
     const bool lowRamArm = (arch == "arm64" && lowRam);
-    const int maxH = lowRamArm ? 720 : 1080;
-    m_hwLabel = QString("%1 · %2p · libmpv").arg(arch).arg(maxH);
+    m_maxHeight = lowRamArm ? 720 : 1080;
+    m_hwLabel = QString("%1 · %2p · C++ · libmpv").arg(arch).arg(m_maxHeight);
 #ifdef OMARCHY_HAS_WEBENGINE
     m_webEngineAvailable = !lowRamArm;
 #else
@@ -148,13 +150,10 @@ Backend::~Backend() {
         m_searchReply->abort();
         m_searchReply->deleteLater();
     }
-    if (m_searchProc) {
-        m_searchProc->disconnect(this);
-        if (m_searchProc->state() != QProcess::NotRunning) {
-            m_searchProc->kill();
-            m_searchProc->waitForFinished(500);
-        }
-        m_searchProc->deleteLater();
+    if (m_resolveReply) {
+        m_resolveReply->disconnect(this);
+        m_resolveReply->abort();
+        m_resolveReply->deleteLater();
     }
 }
 
@@ -184,8 +183,18 @@ void Backend::setCookieBrowser(const QString &spec) {
     if (m_cookieBrowser == clean)
         return;
     m_cookieBrowser = clean;
+    m_authLoaded = false;
+    m_youtubeAuth = {};
     emit cookieBrowserChanged();
     saveServices();
+}
+
+const YouTubeAuth &Backend::ensureYouTubeAuth() {
+    if (!m_authLoaded) {
+        m_authLoaded = true;
+        m_youtubeAuth = CookieReader::readYouTubeAuth(m_cookieBrowser);
+    }
+    return m_youtubeAuth;
 }
 
 void Backend::loadFeedCache() {
@@ -231,15 +240,6 @@ void Backend::startFastSearch(const QString &query, const QString &cacheKey) {
         m_searchReply->deleteLater();
         m_searchReply = nullptr;
     }
-    if (m_searchProc) {
-        m_searchProc->disconnect(this);
-        if (m_searchProc->state() != QProcess::NotRunning) {
-            m_searchProc->kill();
-            m_searchProc->waitForFinished(200);
-        }
-        m_searchProc->deleteLater();
-        m_searchProc = nullptr;
-    }
 
     m_pendingQuery = query;
     m_pendingCacheKey = cacheKey;
@@ -259,49 +259,35 @@ void Backend::startFastSearch(const QString &query, const QString &cacheKey) {
     req.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
 
     m_searchReply = m_nam->get(req);
-    connect(m_searchReply, &QNetworkReply::finished, this, [this, query, cacheKey] {
+    connect(m_searchReply, &QNetworkReply::finished, this, [this, query] {
         QNetworkReply *reply = m_searchReply;
         m_searchReply = nullptr;
+        m_searching = false;
+        emit searchingChanged();
         if (!reply)
             return;
         const QByteArray body = reply->readAll();
         const bool ok = (reply->error() == QNetworkReply::NoError);
         reply->deleteLater();
 
-        if (ok && parseYouTubeHtml(body, query)) {
-            m_searching = false;
-            emit searchingChanged();
-            return;
+        if (!ok || !parseYouTubeHtml(body, query)) {
+            setStatus(tr("YouTube search failed"));
         }
-        // Fallback to yt-dlp (without cookies so public search stays fast).
-        startYtDlpFeed(QString("ytsearch12:%1").arg(query), query, 12, false, cacheKey);
     });
 }
 
-void Backend::startYtDlpFeed(const QString &target, const QString &label, int limit,
-                             bool useCookies, const QString &cacheKey) {
-    const QString ytdlp = QStandardPaths::findExecutable("yt-dlp");
-    if (ytdlp.isEmpty()) {
-        m_searching = false;
-        emit searchingChanged();
-        setStatus(tr("yt-dlp is not installed"));
-        return;
-    }
-
+void Backend::startBrowseFeed(const QString &browseId, const QString &label, const QString &cacheKey) {
     if (m_searchReply) {
         m_searchReply->disconnect(this);
         m_searchReply->abort();
         m_searchReply->deleteLater();
         m_searchReply = nullptr;
     }
-    if (m_searchProc) {
-        m_searchProc->disconnect(this);
-        if (m_searchProc->state() != QProcess::NotRunning) {
-            m_searchProc->kill();
-            m_searchProc->waitForFinished(300);
-        }
-        m_searchProc->deleteLater();
-        m_searchProc = nullptr;
+
+    const YouTubeAuth &auth = ensureYouTubeAuth();
+    if (!auth.valid()) {
+        startFastSearch(QStringLiteral("trending videos this week"), cacheKey);
+        return;
     }
 
     m_pendingQuery = label;
@@ -310,33 +296,98 @@ void Backend::startYtDlpFeed(const QString &target, const QString &label, int li
     emit searchingChanged();
     setStatus(tr("Loading %1...").arg(label));
 
-    m_searchProc = new QProcess(this);
-    connect(m_searchProc, &QProcess::finished, this, [this](int exitCode, QProcess::ExitStatus exitStatus) {
-        const QByteArray out = m_searchProc ? m_searchProc->readAllStandardOutput() : QByteArray{};
-        const QByteArray err = m_searchProc ? m_searchProc->readAllStandardError() : QByteArray{};
+    QNetworkRequest req(QUrl("https://www.youtube.com/youtubei/v1/browse?prettyPrint=false"));
+    req.setHeader(QNetworkRequest::ContentTypeHeader, "application/json");
+    req.setRawHeader("User-Agent",
+                     "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36");
+    req.setRawHeader("Origin", "https://www.youtube.com");
+    req.setRawHeader("Referer", "https://www.youtube.com/");
+    req.setRawHeader("Cookie", auth.cookieHeader.toUtf8());
+    req.setRawHeader("Authorization", CookieReader::makeSapisidHash(auth.sapisid).toUtf8());
+    req.setRawHeader("X-Origin", "https://www.youtube.com");
+
+    m_searchReply = m_nam->post(req, InnerTube::buildBrowsePayload(browseId));
+    connect(m_searchReply, &QNetworkReply::finished, this, [this, label] {
+        QNetworkReply *reply = m_searchReply;
+        m_searchReply = nullptr;
         m_searching = false;
         emit searchingChanged();
+        if (!reply)
+            return;
+        const QByteArray body = reply->readAll();
+        const bool ok = (reply->error() == QNetworkReply::NoError);
+        reply->deleteLater();
 
-        if (exitStatus != QProcess::NormalExit || exitCode != 0) {
-            const QString msg = QString::fromUtf8(err).trimmed();
-            setStatus(msg.isEmpty() ? tr("YouTube search failed") : msg.section('\n', 0, 0));
+        if (!ok) {
+            setStatus(tr("YouTube search failed"));
             return;
         }
-        parseSearchJson(out, m_pendingQuery);
+        const QVariantList list = InnerTube::parseBrowseJson(body, 20);
+        if (list.isEmpty()) {
+            setStatus(tr("No videos found for \"%1\"").arg(label));
+            return;
+        }
+        m_results = list;
+        if (!m_pendingCacheKey.isEmpty()) {
+            m_feedCache.insert(m_pendingCacheKey, list);
+            saveFeedCache();
+        }
+        emit resultsChanged();
+        setStatus(tr("%Ln videos found", "", m_results.size()));
     });
+}
 
-    QStringList args = {
-        "--flat-playlist",
-        "--dump-single-json",
-        "--no-warnings",
-        "--playlist-end",
-        QString::number(limit),
-    };
-    if (useCookies && !m_cookieBrowser.isEmpty()) {
-        args << "--cookies-from-browser" << m_cookieBrowser;
+void Backend::resolveCurrentVideoStream(const QString &url) {
+    if (m_resolveReply) {
+        m_resolveReply->disconnect(this);
+        m_resolveReply->abort();
+        m_resolveReply->deleteLater();
+        m_resolveReply = nullptr;
     }
-    args << target;
-    m_searchProc->start(ytdlp, args);
+
+    m_currentVideoStreamUrl.clear();
+    m_currentAudioStreamUrl.clear();
+
+    const QString videoId = InnerTube::extractVideoId(url);
+    if (videoId.isEmpty()) {
+        m_currentVideoStreamUrl = url;
+        emit streamReady(m_currentVideoStreamUrl, {});
+        return;
+    }
+
+    QNetworkRequest req(QUrl("https://www.youtube.com/youtubei/v1/player?prettyPrint=false"));
+    req.setHeader(QNetworkRequest::ContentTypeHeader, "application/json");
+    req.setRawHeader("User-Agent",
+                     "com.google.android.apps.youtube.vr.oculus/1.60.19 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip");
+
+    m_resolveReply = m_nam->post(req, InnerTube::buildPlayerPayload(videoId));
+    connect(m_resolveReply, &QNetworkReply::finished, this, [this, url] {
+        QNetworkReply *reply = m_resolveReply;
+        m_resolveReply = nullptr;
+        if (!reply)
+            return;
+        const QByteArray body = reply->readAll();
+        const bool ok = (reply->error() == QNetworkReply::NoError);
+        reply->deleteLater();
+
+        if (!m_playing || m_currentUrl != url)
+            return;
+
+        if (ok) {
+            const ResolvedStream stream = InnerTube::parsePlayerJson(body, m_maxHeight);
+            if (stream.ok()) {
+                m_currentVideoStreamUrl = !stream.videoUrl.isEmpty() ? stream.videoUrl : stream.hlsUrl;
+                m_currentAudioStreamUrl = !stream.videoUrl.isEmpty() ? stream.audioUrl : QString();
+                emit streamReady(m_currentVideoStreamUrl, m_currentAudioStreamUrl);
+                return;
+            }
+            if (!stream.error.isEmpty()) {
+                setStatus(stream.error);
+                return;
+            }
+        }
+        setStatus(tr("YouTube search failed"));
+    });
 }
 
 void Backend::searchYouTube(const QString &query) {
@@ -362,15 +413,15 @@ void Backend::loadCategory(const QString &category) {
     }
 
     if (cat == "Home" && !m_cookieBrowser.isEmpty()) {
-        startYtDlpFeed(QStringLiteral(":ytrec"), tr("Home"), 16, true, cacheKey);
+        startBrowseFeed(QStringLiteral("FEwhat_to_watch"), tr("Home"), cacheKey);
         return;
     }
     if (cat == "Subscriptions" && !m_cookieBrowser.isEmpty()) {
-        startYtDlpFeed(QStringLiteral(":ytsubs"), tr("Subscriptions"), 16, true, cacheKey);
+        startBrowseFeed(QStringLiteral("FEsubscriptions"), tr("Subscriptions"), cacheKey);
         return;
     }
     if (cat == "Watch Later" && !m_cookieBrowser.isEmpty()) {
-        startYtDlpFeed(QStringLiteral(":ytwatchlater"), tr("Watch Later"), 16, true, cacheKey);
+        startBrowseFeed(QStringLiteral("VLWL"), tr("Watch Later"), cacheKey);
         return;
     }
     QString query = cat;
@@ -629,6 +680,7 @@ void Backend::playVideo(const QString &url, const QString &title,
         emit playingChanged();
     }
     setStatus(tr("Playing: %1").arg(title));
+    resolveCurrentVideoStream(url);
 }
 
 void Backend::recordProgress(double position, double duration) {
@@ -649,8 +701,16 @@ void Backend::recordProgress(double position, double duration) {
 void Backend::stopPlayback() {
     if (!m_playing)
         return;
+    if (m_resolveReply) {
+        m_resolveReply->disconnect(this);
+        m_resolveReply->abort();
+        m_resolveReply->deleteLater();
+        m_resolveReply = nullptr;
+    }
     m_playing = false;
     m_currentUrl.clear();
+    m_currentVideoStreamUrl.clear();
+    m_currentAudioStreamUrl.clear();
     m_currentTitle.clear();
     m_currentChannel.clear();
     m_currentThumbnail.clear();

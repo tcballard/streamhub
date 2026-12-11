@@ -14,6 +14,8 @@
 #include <QtTest>
 
 #include "backend.h"
+#include "cookiereader.h"
+#include "innertube.h"
 #include "mpvitem.h"
 #include "theme.h"
 #include "translator.h"
@@ -216,6 +218,23 @@ private slots:
         QCOMPARE(fastItem.value("duration").toString(), QString("8:15"));
         QCOMPARE(fastItem.value("views").toString(), QString("99K views"));
         QCOMPARE(fastItem.value("url").toString(), QString("https://www.youtube.com/watch?v=xyz98765432"));
+
+        // Pure C++ InnerTube player stream resolver & SAPISIDHASH.
+        QCOMPARE(InnerTube::extractVideoId("https://www.youtube.com/watch?v=dQw4w9WgXcQ"), QString("dQw4w9WgXcQ"));
+        QCOMPARE(InnerTube::extractVideoId("https://youtu.be/dQw4w9WgXcQ"), QString("dQw4w9WgXcQ"));
+        const QByteArray samplePlayer =
+            "{\"playabilityStatus\":{\"status\":\"OK\"},\"streamingData\":{\"adaptiveFormats\":["
+            "{\"mimeType\":\"video/mp4; codecs=\\\"avc1.640028\\\"\",\"height\":1080,\"bitrate\":4000000,\"url\":\"https://example.invalid/v1080\"},"
+            "{\"mimeType\":\"video/mp4; codecs=\\\"avc1.4d401f\\\"\",\"height\":720,\"bitrate\":2000000,\"url\":\"https://example.invalid/v720\"},"
+            "{\"mimeType\":\"audio/webm; codecs=\\\"opus\\\"\",\"bitrate\":136000,\"url\":\"https://example.invalid/a136\"}"
+            "]}}";
+        const ResolvedStream r720 = InnerTube::parsePlayerJson(samplePlayer, 720);
+        QVERIFY(r720.ok());
+        QCOMPARE(r720.videoUrl, QString("https://example.invalid/v720"));
+        QCOMPARE(r720.audioUrl, QString("https://example.invalid/a136"));
+        const ResolvedStream r1080 = InnerTube::parsePlayerJson(samplePlayer, 1080);
+        QCOMPARE(r1080.videoUrl, QString("https://example.invalid/v1080"));
+        QVERIFY(CookieReader::makeSapisidHash("testsid", 1700000000).startsWith("SAPISIDHASH 1700000000_"));
     }
 
     void playAndStopPlaybackUpdateState() {

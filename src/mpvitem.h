@@ -31,7 +31,7 @@ public:
     mpv_handle *mpvHandle() const { return m_mpv; }
 
     Q_INVOKABLE void loadUrl(const QString &url);
-    Q_INVOKABLE void setCookieBrowser(const QString &spec);
+    Q_INVOKABLE void loadDirectStream(const QString &videoUrl, const QString &audioUrl = {});
     Q_INVOKABLE void stop();
     Q_INVOKABLE void togglePause();
     Q_INVOKABLE void seekRelative(double seconds);

@@ -106,16 +106,14 @@ MpvItem::MpvItem(QQuickItem *parent) : QQuickFramebufferObject(parent) {
     mpv_set_option_string(m_mpv, "terminal", "no");
     mpv_set_option_string(m_mpv, "vo", "libmpv");
     mpv_set_option_string(m_mpv, "hwdec", "auto-safe");
-    mpv_set_option_string(m_mpv, "ytdl", "yes");
-    mpv_set_option_string(m_mpv, "script-opts", "ytdl_hook-ytdl_path=yt-dlp");
+    mpv_set_option_string(m_mpv, "ytdl", "no");
     mpv_set_option_string(m_mpv, "keep-open", "no");
+    mpv_set_option_string(m_mpv, "user-agent",
+                          "com.google.android.apps.youtube.vr.oculus/1.60.19 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip");
 
     const int ram = totalRamMb();
     const bool lowRam = (ram > 0 && ram <= 2500);
     const bool lowRamArm = (QSysInfo::currentCpuArchitecture() == "arm64" && lowRam);
-    const int maxH = lowRamArm ? 720 : 1080;
-    const QByteArray fmt = QString("bestvideo[height<=%1]+bestaudio/best[height<=%1]/best").arg(maxH).toUtf8();
-    mpv_set_option_string(m_mpv, "ytdl-format", fmt.constData());
     mpv_set_option_string(m_mpv, "cache", "yes");
     if (lowRamArm) {
         mpv_set_option_string(m_mpv, "profile", "fast");
@@ -237,18 +235,8 @@ void MpvItem::onMpvEvents() {
     }
 }
 
-void MpvItem::setCookieBrowser(const QString &spec) {
-    if (!m_mpv)
-        return;
-    const QString clean = spec.trimmed();
-    const QByteArray opt = clean.isEmpty()
-                               ? QByteArray()
-                               : QString("cookies-from-browser=%1").arg(clean).toUtf8();
-    mpv_set_option_string(m_mpv, "ytdl-raw-options", opt.constData());
-}
-
-void MpvItem::loadUrl(const QString &url) {
-    if (!m_mpv || url.isEmpty())
+void MpvItem::loadDirectStream(const QString &videoUrl, const QString &audioUrl) {
+    if (!m_mpv || videoUrl.isEmpty())
         return;
     m_buffering = true;
     emit bufferingChanged();
@@ -256,9 +244,17 @@ void MpvItem::loadUrl(const QString &url) {
     m_duration = 0.0;
     emit positionChanged();
     emit durationChanged();
-    const QByteArray u = url.toUtf8();
-    const char *args[] = {"loadfile", u.constData(), "replace", nullptr};
+
+    const QByteArray a = audioUrl.toUtf8();
+    mpv_set_option_string(m_mpv, "audio-file", a.isEmpty() ? "" : a.constData());
+
+    const QByteArray v = videoUrl.toUtf8();
+    const char *args[] = {"loadfile", v.constData(), "replace", nullptr};
     mpv_command_async(m_mpv, 0, args);
+}
+
+void MpvItem::loadUrl(const QString &url) {
+    loadDirectStream(url, {});
 }
 
 void MpvItem::stop() {

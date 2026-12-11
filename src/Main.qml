@@ -1102,9 +1102,8 @@ ApplicationWindow {
                     id: mpv
                     anchors.fill: parent
                     Component.onCompleted: {
-                        mpv.setCookieBrowser(backend.cookieBrowser)
-                        if (backend.currentUrl.length > 0)
-                            mpv.loadUrl(backend.currentUrl)
+                        if (backend.currentVideoStreamUrl.length > 0)
+                            mpv.loadDirectStream(backend.currentVideoStreamUrl, backend.currentAudioStreamUrl)
                         backend.notifyPlaybackState(true, mpv.paused, mpv.duration)
                     }
                     onPausedChanged: backend.notifyPlaybackState(backend.playing, mpv.paused, mpv.duration)
@@ -1126,14 +1125,13 @@ ApplicationWindow {
                     }
                     Connections {
                         target: backend
-                        function onCurrentVideoChanged() {
-                            if (backend.playing && backend.currentUrl.length > 0) {
+                        function onStreamReady(videoUrl, audioUrl) {
+                            if (backend.playing && videoUrl.length > 0) {
                                 win.resumeApplied = false
                                 win.upNextVideo = null
                                 win.upNextCountdown = 0
                                 upNextTimer.stop()
-                                mpv.setCookieBrowser(backend.cookieBrowser)
-                                mpv.loadUrl(backend.currentUrl)
+                                mpv.loadDirectStream(videoUrl, audioUrl)
                             }
                         }
                     }

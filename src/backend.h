@@ -1,10 +1,11 @@
 #pragma once
 
+#include "cookiereader.h"
+
 #include <QHash>
 #include <QNetworkAccessManager>
 #include <QNetworkReply>
 #include <QObject>
-#include <QProcess>
 #include <QString>
 #include <QVariantList>
 
@@ -23,6 +24,8 @@ class Backend : public QObject {
     Q_PROPERTY(bool searching READ searching NOTIFY searchingChanged)
     Q_PROPERTY(bool playing READ playing NOTIFY playingChanged)
     Q_PROPERTY(QString currentUrl READ currentUrl NOTIFY currentVideoChanged)
+    Q_PROPERTY(QString currentVideoStreamUrl READ currentVideoStreamUrl NOTIFY streamReady)
+    Q_PROPERTY(QString currentAudioStreamUrl READ currentAudioStreamUrl NOTIFY streamReady)
     Q_PROPERTY(QString currentTitle READ currentTitle NOTIFY currentVideoChanged)
     Q_PROPERTY(QString currentChannel READ currentChannel NOTIFY currentVideoChanged)
     Q_PROPERTY(double currentResumePosition READ currentResumePosition NOTIFY currentVideoChanged)
@@ -47,6 +50,8 @@ public:
     bool searching() const { return m_searching; }
     bool playing() const { return m_playing; }
     QString currentUrl() const { return m_currentUrl; }
+    QString currentVideoStreamUrl() const { return m_currentVideoStreamUrl; }
+    QString currentAudioStreamUrl() const { return m_currentAudioStreamUrl; }
     QString currentTitle() const { return m_currentTitle; }
     QString currentChannel() const { return m_currentChannel; }
     double currentResumePosition() const { return m_currentResumePosition; }
@@ -93,6 +98,7 @@ signals:
     void searchingChanged();
     void playingChanged();
     void currentVideoChanged();
+    void streamReady(const QString &videoUrl, const QString &audioUrl);
     void statusMessageChanged();
     void siriRemoteChanged();
     void playbackStateReported(bool playing, bool paused, double durationSec);
@@ -103,8 +109,9 @@ signals:
 private:
     void setStatus(const QString &msg);
     void startFastSearch(const QString &query, const QString &cacheKey = {});
-    void startYtDlpFeed(const QString &target, const QString &label, int limit = 16,
-                        bool useCookies = true, const QString &cacheKey = {});
+    void startBrowseFeed(const QString &browseId, const QString &label, const QString &cacheKey = {});
+    void resolveCurrentVideoStream(const QString &url);
+    const YouTubeAuth &ensureYouTubeAuth();
     void launchWebApp(const QString &id, const QString &url);
     bool detectSiriRemote() const;
     void loadHistory();
@@ -117,7 +124,7 @@ private:
 
     QNetworkAccessManager *m_nam = nullptr;
     QNetworkReply *m_searchReply = nullptr;
-    QProcess *m_searchProc = nullptr;
+    QNetworkReply *m_resolveReply = nullptr;
     QString m_historyPath;
     QString m_servicesPath;
     QString m_feedCachePath;
@@ -126,6 +133,9 @@ private:
     QString m_activeCategory;
     QString m_cookieBrowser;
     bool m_cookieBrowserExplicit = false;
+    bool m_authLoaded = false;
+    YouTubeAuth m_youtubeAuth;
+    int m_maxHeight = 1080;
     QHash<QString, QVariantList> m_feedCache;
     QVariantList m_results;
     QVariantList m_history;
@@ -138,6 +148,8 @@ private:
     bool m_searching = false;
     bool m_playing = false;
     QString m_currentUrl;
+    QString m_currentVideoStreamUrl;
+    QString m_currentAudioStreamUrl;
     QString m_currentTitle;
     QString m_currentChannel;
     QString m_currentThumbnail;
