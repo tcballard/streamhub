@@ -44,7 +44,6 @@
   "Toggle streaming services, sign in, or add your own": "Slå tjenester til/fra, log ind eller tilføj dine egne",
   "Untitled": "Uden titel",
   "Up Next in %1 s": "Næste om %1 s",
-  "Vol": "Lyd",
   "Watch Later": "Se senere",
   "Windowed": "Vindue",
   "YouTube login": "YouTube-login",
@@ -52,7 +51,5 @@
   "https://...": "https://...",
   "← Back": "← Tilbage",
   "▶  Browse Trending": "▶  Gennemse populære",
-  "▶  Play Now": "▶  Afspil nu",
-  "▶ Play": "▶ Afspil",
-  "⏸ Pause": "⏸ Pause"
+  "▶  Play Now": "▶  Afspil nu"
 }

@@ -13,6 +13,7 @@ class MpvItem : public QQuickFramebufferObject {
     Q_PROPERTY(double position READ position NOTIFY positionChanged)
     Q_PROPERTY(double duration READ duration NOTIFY durationChanged)
     Q_PROPERTY(int volume READ volume NOTIFY volumeChanged)
+    Q_PROPERTY(double speed READ speed NOTIFY speedChanged)
     Q_PROPERTY(QString mediaTitle READ mediaTitle NOTIFY mediaTitleChanged)
 
 public:
@@ -26,6 +27,7 @@ public:
     double position() const { return m_position; }
     double duration() const { return m_duration; }
     int volume() const { return m_volume; }
+    double speed() const { return m_speed; }
     QString mediaTitle() const { return m_mediaTitle; }
 
     mpv_handle *mpvHandle() const { return m_mpv; }
@@ -37,6 +39,7 @@ public:
     Q_INVOKABLE void seekRelative(double seconds);
     Q_INVOKABLE void seekAbsolute(double seconds);
     Q_INVOKABLE void setVolume(int vol);
+    Q_INVOKABLE void setSpeed(double rate);
 
 signals:
     void pausedChanged();
@@ -44,6 +47,7 @@ signals:
     void positionChanged();
     void durationChanged();
     void volumeChanged();
+    void speedChanged();
     void mediaTitleChanged();
     void playbackError(const QString &message);
     void playbackEnded();
@@ -61,5 +65,6 @@ private:
     double m_position = 0.0;
     double m_duration = 0.0;
     int m_volume = 100;
+    double m_speed = 1.0;
     QString m_mediaTitle;
 };

@@ -44,7 +44,6 @@
   "Toggle streaming services, sign in, or add your own": "Toggle streaming services, sign in, or add your own",
   "Untitled": "Untitled",
   "Up Next in %1 s": "Up Next in %1 s",
-  "Vol": "Vol",
   "Watch Later": "Watch Later",
   "Windowed": "Windowed",
   "YouTube login": "YouTube login",
@@ -52,7 +51,5 @@
   "https://...": "https://...",
   "← Back": "← Back",
   "▶  Browse Trending": "▶  Browse Trending",
-  "▶  Play Now": "▶  Play Now",
-  "▶ Play": "▶ Play",
-  "⏸ Pause": "⏸ Pause"
+  "▶  Play Now": "▶  Play Now"
 }

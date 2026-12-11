@@ -139,6 +139,7 @@ MpvItem::MpvItem(QQuickItem *parent) : QQuickFramebufferObject(parent) {
     mpv_observe_property(m_mpv, 0, "time-pos", MPV_FORMAT_DOUBLE);
     mpv_observe_property(m_mpv, 0, "duration", MPV_FORMAT_DOUBLE);
     mpv_observe_property(m_mpv, 0, "volume", MPV_FORMAT_DOUBLE);
+    mpv_observe_property(m_mpv, 0, "speed", MPV_FORMAT_DOUBLE);
     mpv_observe_property(m_mpv, 0, "media-title", MPV_FORMAT_STRING);
 
     connect(this, &MpvItem::mpvEventsReady, this, &MpvItem::onMpvEvents, Qt::QueuedConnection);
@@ -204,6 +205,12 @@ void MpvItem::onMpvEvents() {
                 if (v != m_volume) {
                     m_volume = v;
                     emit volumeChanged();
+                }
+            } else if (name == "speed" && prop->format == MPV_FORMAT_DOUBLE) {
+                const double v = *static_cast<double *>(prop->data);
+                if (v != m_speed) {
+                    m_speed = v;
+                    emit speedChanged();
                 }
             } else if (name == "media-title" && prop->format == MPV_FORMAT_STRING) {
                 const QString v = QString::fromUtf8(*static_cast<char **>(prop->data));
@@ -307,4 +314,11 @@ void MpvItem::setVolume(int vol) {
         return;
     double v = qBound(0, vol, 130);
     mpv_set_property_async(m_mpv, 0, "volume", MPV_FORMAT_DOUBLE, &v);
+}
+
+void MpvItem::setSpeed(double rate) {
+    if (!m_mpv)
+        return;
+    double r = qBound(0.25, rate, 3.0);
+    mpv_set_property_async(m_mpv, 0, "speed", MPV_FORMAT_DOUBLE, &r);
 }

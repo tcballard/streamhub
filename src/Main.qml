@@ -28,6 +28,8 @@ ApplicationWindow {
     property bool resumeApplied: false
     property var upNextVideo: null
     property int upNextCountdown: 0
+    property string hudText: ""
+    readonly property var speeds: [0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0]
     readonly property var categories: backend.cookieBrowser.length > 0
                                       ? ["Home", "Subscriptions", "Watch Later", "Trending", "Tech", "Music", "Gaming"]
                                       : ["Trending", "Tech", "Music", "Gaming", "News", "Science"]
@@ -106,6 +108,53 @@ ApplicationWindow {
         }
     }
 
+    Timer {
+        id: hudTimer
+        interval: 900
+        repeat: false
+        onTriggered: win.hudText = ""
+    }
+
+    function showHud(msg) {
+        win.hudText = msg
+        hudTimer.restart()
+    }
+
+    function seekBy(seconds) {
+        if (!playerLoader.item)
+            return
+        playerLoader.item.seekRelative(seconds)
+        win.showHud((seconds > 0 ? "+" : "") + seconds + "s")
+        win.wakeOsd()
+    }
+
+    function adjustVolume(delta) {
+        if (!playerLoader.item)
+            return
+        const next = Math.max(0, Math.min(100, playerLoader.item.volume + delta))
+        win.muted = (next <= 0)
+        playerLoader.item.setVolume(next)
+        win.showHud(next <= 0 ? qsTr("Muted") : (next + "%"))
+        win.wakeOsd()
+    }
+
+    function stepSpeed(delta) {
+        if (!playerLoader.item)
+            return
+        let idx = 2
+        for (let i = 0; i < win.speeds.length; ++i) {
+            if (Math.abs(win.speeds[i] - playerLoader.item.speed) < 0.05) {
+                idx = i
+                break
+            }
+        }
+        const nextIdx = delta === 0 ? (idx + 1) % win.speeds.length : Math.max(0, Math.min(win.speeds.length - 1, idx + delta))
+        const rate = win.speeds[nextIdx]
+        playerLoader.item.setSpeed(rate)
+        win.showHud(rate + "×")
+        win.wakeOsd()
+    }
+
     function wakeOsd() {
         win.osdVisible = true
         osdTimer.restart()
@@ -136,11 +185,14 @@ ApplicationWindow {
             return
         if (win.muted) {
             win.muted = false
-            playerLoader.item.setVolume(win.savedVolume > 0 ? win.savedVolume : 100)
+            const v = win.savedVolume > 0 ? win.savedVolume : 100
+            playerLoader.item.setVolume(v)
+            win.showHud(v + "%")
         } else {
             win.savedVolume = playerLoader.item.volume > 0 ? playerLoader.item.volume : 100
             win.muted = true
             playerLoader.item.setVolume(0)
+            win.showHud(qsTr("Muted"))
         }
         win.wakeOsd()
     }
@@ -190,12 +242,39 @@ ApplicationWindow {
         }
     }
     Shortcut {
+        sequence: "K"
+        enabled: !win.typing && backend.playing
+        onActivated: {
+            if (playerLoader.item) playerLoader.item.togglePause()
+            win.wakeOsd()
+        }
+    }
+    Shortcut {
+        sequence: "J"
+        enabled: !win.typing && backend.playing
+        onActivated: win.seekBy(-10)
+    }
+    Shortcut {
+        sequence: "L"
+        enabled: !win.typing && backend.playing
+        onActivated: win.seekBy(10)
+    }
+    Shortcut {
+        sequence: "["
+        enabled: !win.typing && backend.playing
+        onActivated: win.stepSpeed(-1)
+    }
+    Shortcut {
+        sequence: "]"
+        enabled: !win.typing && backend.playing
+        onActivated: win.stepSpeed(1)
+    }
+    Shortcut {
         sequence: "Left"
         enabled: !win.typing
         onActivated: {
             if (backend.playing) {
-                if (playerLoader.item) playerLoader.item.seekRelative(-10)
-                win.wakeOsd()
+                win.seekBy(-5)
             } else if (backend.results.length > 0) {
                 win.selectedIndex = Math.max(0, win.selectedIndex - 1)
                 resultsGrid.positionViewAtIndex(win.selectedIndex, GridView.Contain)
@@ -207,8 +286,7 @@ ApplicationWindow {
         enabled: !win.typing
         onActivated: {
             if (backend.playing) {
-                if (playerLoader.item) playerLoader.item.seekRelative(10)
-                win.wakeOsd()
+                win.seekBy(5)
             } else if (backend.results.length > 0) {
                 win.selectedIndex = Math.min(backend.results.length - 1, win.selectedIndex + 1)
                 resultsGrid.positionViewAtIndex(win.selectedIndex, GridView.Contain)
@@ -217,18 +295,26 @@ ApplicationWindow {
     }
     Shortcut {
         sequence: "Up"
-        enabled: !win.typing && !backend.playing && backend.results.length > 0
+        enabled: !win.typing && (backend.playing || backend.results.length > 0)
         onActivated: {
-            win.selectedIndex = Math.max(0, win.selectedIndex - win.gridColumns())
-            resultsGrid.positionViewAtIndex(win.selectedIndex, GridView.Contain)
+            if (backend.playing) {
+                win.adjustVolume(5)
+            } else {
+                win.selectedIndex = Math.max(0, win.selectedIndex - win.gridColumns())
+                resultsGrid.positionViewAtIndex(win.selectedIndex, GridView.Contain)
+            }
         }
     }
     Shortcut {
         sequence: "Down"
-        enabled: !win.typing && !backend.playing && backend.results.length > 0
+        enabled: !win.typing && (backend.playing || backend.results.length > 0)
         onActivated: {
-            win.selectedIndex = Math.min(backend.results.length - 1, win.selectedIndex + win.gridColumns())
-            resultsGrid.positionViewAtIndex(win.selectedIndex, GridView.Contain)
+            if (backend.playing) {
+                win.adjustVolume(-5)
+            } else {
+                win.selectedIndex = Math.min(backend.results.length - 1, win.selectedIndex + win.gridColumns())
+                resultsGrid.positionViewAtIndex(win.selectedIndex, GridView.Contain)
+            }
         }
     }
     Shortcut {
@@ -1139,7 +1225,7 @@ ApplicationWindow {
             }
         }
 
-        // Video stage interaction
+        // Video stage interaction: double-tap left/right third seeks ±10s, center toggles fullscreen
         MouseArea {
             anchors.fill: parent
             hoverEnabled: true
@@ -1148,9 +1234,40 @@ ApplicationWindow {
                 if (playerLoader.item) playerLoader.item.togglePause()
                 win.wakeOsd()
             }
-            onDoubleClicked: {
-                win.toggleFullscreen()
-                win.wakeOsd()
+            onDoubleClicked: (mouse) => {
+                if (mouse.x < width * 0.30) {
+                    win.seekBy(-10)
+                } else if (mouse.x > width * 0.70) {
+                    win.seekBy(10)
+                } else {
+                    win.toggleFullscreen()
+                    win.wakeOsd()
+                }
+            }
+        }
+
+        // Transient seek / speed / volume HUD toast
+        Rectangle {
+            anchors.horizontalCenter: parent.horizontalCenter
+            anchors.top: parent.top
+            anchors.topMargin: 96
+            visible: win.hudText.length > 0
+            radius: 18
+            color: "#CC000000"
+            border.width: 1
+            border.color: theme.accent
+            implicitWidth: hudLbl.implicitWidth + 32
+            implicitHeight: 36
+            z: 18
+
+            Label {
+                id: hudLbl
+                anchors.centerIn: parent
+                text: win.hudText
+                color: "#FFFFFF"
+                font.pixelSize: 14
+                font.bold: true
+                font.family: "monospace"
             }
         }
 
@@ -1317,73 +1434,249 @@ ApplicationWindow {
             }
         }
 
-        // Bottom cinema gradient OSD
+        // Bottom cinema gradient OSD (YouTube / Apple TV scrub bar & transport)
         Rectangle {
             anchors.bottom: parent.bottom
             anchors.left: parent.left
             anchors.right: parent.right
-            height: 108
-            opacity: win.osdVisible || (playerLoader.item && (playerLoader.item.paused || playerLoader.item.buffering)) ? 1.0 : 0.0
+            height: 118
+            opacity: win.osdVisible || scrubMouse.pressed || (playerLoader.item && (playerLoader.item.paused || playerLoader.item.buffering)) ? 1.0 : 0.0
             visible: opacity > 0.01
             Behavior on opacity { NumberAnimation { duration: 200 } }
 
             gradient: Gradient {
                 GradientStop { position: 0.0; color: "#00000000" }
-                GradientStop { position: 1.0; color: "#EE000000" }
+                GradientStop { position: 0.45; color: "#AA000000" }
+                GradientStop { position: 1.0; color: "#F2000000" }
             }
 
             ColumnLayout {
                 anchors.fill: parent
-                anchors.leftMargin: 22
-                anchors.rightMargin: 22
-                anchors.topMargin: 14
+                anchors.leftMargin: 24
+                anchors.rightMargin: 24
+                anchors.topMargin: 16
                 anchors.bottomMargin: 14
-                spacing: 6
+                spacing: 10
 
-                Slider {
+                // Custom tactile scrub bar with live hover timestamp preview
+                Item {
+                    id: scrubBar
                     Layout.fillWidth: true
-                    from: 0
-                    to: Math.max(1, playerLoader.item ? playerLoader.item.duration : 1)
-                    value: pressed ? value : (playerLoader.item ? playerLoader.item.position : 0)
-                    onMoved: {
-                        if (playerLoader.item) playerLoader.item.seekAbsolute(value)
-                        win.wakeOsd()
+                    Layout.preferredHeight: 24
+                    readonly property double dur: Math.max(1, playerLoader.item ? playerLoader.item.duration : 1)
+                    readonly property double livePos: playerLoader.item ? playerLoader.item.position : 0
+                    property bool dragging: false
+                    property double dragPos: 0
+                    readonly property double displayPos: dragging ? dragPos : livePos
+                    readonly property real ratio: Math.max(0, Math.min(1, displayPos / dur))
+                    readonly property real hoverRatio: Math.max(0, Math.min(1, scrubMouse.mouseX / Math.max(1, width)))
+
+                    // Floating hover time preview pill
+                    Rectangle {
+                        visible: scrubMouse.containsMouse || scrubBar.dragging
+                        x: Math.max(0, Math.min(scrubBar.width - width, scrubMouse.mouseX - width / 2))
+                        y: -30
+                        radius: 6
+                        color: "#E6111118"
+                        border.width: 1
+                        border.color: theme.colors.selection
+                        implicitWidth: hoverTimeLbl.implicitWidth + 16
+                        implicitHeight: 24
+                        Label {
+                            id: hoverTimeLbl
+                            anchors.centerIn: parent
+                            text: backend.formatTime(scrubBar.hoverRatio * scrubBar.dur)
+                            color: "#FFFFFF"
+                            font.family: "monospace"
+                            font.pixelSize: 11
+                            font.bold: true
+                        }
+                    }
+
+                    // Background track
+                    Rectangle {
+                        id: trackBg
+                        anchors.left: parent.left
+                        anchors.right: parent.right
+                        anchors.verticalCenter: parent.verticalCenter
+                        height: (scrubMouse.containsMouse || scrubBar.dragging) ? 7 : 4
+                        radius: height / 2
+                        color: "#4DFFFFFF"
+                        Behavior on height { NumberAnimation { duration: 100 } }
+
+                        // Filled progress
+                        Rectangle {
+                            anchors.left: parent.left
+                            anchors.top: parent.top
+                            anchors.bottom: parent.bottom
+                            width: parent.width * scrubBar.ratio
+                            radius: parent.radius
+                            color: theme.accent
+                        }
+                    }
+
+                    // Scrub thumb knob
+                    Rectangle {
+                        visible: scrubMouse.containsMouse || scrubBar.dragging
+                        width: scrubBar.dragging ? 16 : 13
+                        height: width
+                        radius: width / 2
+                        anchors.verticalCenter: parent.verticalCenter
+                        x: Math.max(0, Math.min(parent.width - width, parent.width * scrubBar.ratio - width / 2))
+                        color: "#FFFFFF"
+                        border.width: 2
+                        border.color: theme.accent
+                    }
+
+                    MouseArea {
+                        id: scrubMouse
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        cursorShape: Qt.PointingHandCursor
+                        onPressed: (mouse) => {
+                            scrubBar.dragging = true
+                            scrubBar.dragPos = Math.max(0, Math.min(1, mouse.x / Math.max(1, width))) * scrubBar.dur
+                            win.wakeOsd()
+                        }
+                        onPositionChanged: (mouse) => {
+                            win.wakeOsd()
+                            if (scrubBar.dragging) {
+                                scrubBar.dragPos = Math.max(0, Math.min(1, mouse.x / Math.max(1, width))) * scrubBar.dur
+                            }
+                        }
+                        onReleased: (mouse) => {
+                            const target = Math.max(0, Math.min(1, mouse.x / Math.max(1, width))) * scrubBar.dur
+                            scrubBar.dragging = false
+                            if (playerLoader.item) playerLoader.item.seekAbsolute(target)
+                            win.wakeOsd()
+                        }
                     }
                 }
 
+                // Tactile transport & volume bar
                 RowLayout {
                     Layout.fillWidth: true
                     spacing: 10
 
-                    Button {
-                        text: (playerLoader.item && playerLoader.item.paused) ? qsTr("▶ Play") : qsTr("⏸ Pause")
-                        flat: true
-                        onClicked: {
-                            if (playerLoader.item) playerLoader.item.togglePause()
-                            win.wakeOsd()
+                    // Previous video
+                    Rectangle {
+                        Layout.preferredWidth: 34
+                        Layout.preferredHeight: 34
+                        radius: 17
+                        color: prevMouse.containsMouse ? "#33FFFFFF" : "transparent"
+                        Label {
+                            anchors.centerIn: parent
+                            text: "⏮"
+                            color: "#FFFFFF"
+                            font.pixelSize: 15
+                        }
+                        MouseArea {
+                            id: prevMouse
+                            anchors.fill: parent
+                            hoverEnabled: true
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: { backend.playPrevious(); win.wakeOsd() }
                         }
                     }
 
-                    Button {
-                        text: "-10s"
-                        flat: true
-                        onClicked: {
-                            if (playerLoader.item) playerLoader.item.seekRelative(-10)
-                            win.wakeOsd()
+                    // Rewind 10s
+                    Rectangle {
+                        Layout.preferredWidth: 42
+                        Layout.preferredHeight: 34
+                        radius: 17
+                        color: rwMouse.containsMouse ? "#33FFFFFF" : "transparent"
+                        Label {
+                            anchors.centerIn: parent
+                            text: "-10"
+                            color: "#FFFFFF"
+                            font.pixelSize: 12
+                            font.bold: true
+                            font.family: "monospace"
+                        }
+                        MouseArea {
+                            id: rwMouse
+                            anchors.fill: parent
+                            hoverEnabled: true
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: win.seekBy(-10)
                         }
                     }
 
-                    Button {
-                        text: "+10s"
-                        flat: true
-                        onClicked: {
-                            if (playerLoader.item) playerLoader.item.seekRelative(10)
-                            win.wakeOsd()
+                    // Prominent Play / Pause circle
+                    Rectangle {
+                        Layout.preferredWidth: 42
+                        Layout.preferredHeight: 42
+                        radius: 21
+                        color: theme.accent
+                        scale: ppMouse.pressed ? 0.92 : (ppMouse.containsMouse ? 1.06 : 1.0)
+                        Behavior on scale { NumberAnimation { duration: 90 } }
+
+                        Label {
+                            anchors.centerIn: parent
+                            text: (playerLoader.item && playerLoader.item.paused) ? "▶" : "⏸"
+                            color: theme.accentForeground
+                            font.pixelSize: 16
+                            font.bold: true
+                        }
+                        MouseArea {
+                            id: ppMouse
+                            anchors.fill: parent
+                            hoverEnabled: true
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: {
+                                if (playerLoader.item) playerLoader.item.togglePause()
+                                win.wakeOsd()
+                            }
+                        }
+                    }
+
+                    // Forward 10s
+                    Rectangle {
+                        Layout.preferredWidth: 42
+                        Layout.preferredHeight: 34
+                        radius: 17
+                        color: ffMouse.containsMouse ? "#33FFFFFF" : "transparent"
+                        Label {
+                            anchors.centerIn: parent
+                            text: "+10"
+                            color: "#FFFFFF"
+                            font.pixelSize: 12
+                            font.bold: true
+                            font.family: "monospace"
+                        }
+                        MouseArea {
+                            id: ffMouse
+                            anchors.fill: parent
+                            hoverEnabled: true
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: win.seekBy(10)
+                        }
+                    }
+
+                    // Next video
+                    Rectangle {
+                        Layout.preferredWidth: 34
+                        Layout.preferredHeight: 34
+                        radius: 17
+                        color: nextMouse.containsMouse ? "#33FFFFFF" : "transparent"
+                        Label {
+                            anchors.centerIn: parent
+                            text: "⏭"
+                            color: "#FFFFFF"
+                            font.pixelSize: 15
+                        }
+                        MouseArea {
+                            id: nextMouse
+                            anchors.fill: parent
+                            hoverEnabled: true
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: { backend.playNext(); win.wakeOsd() }
                         }
                     }
 
                     Label {
-                        text: backend.formatTime(playerLoader.item ? playerLoader.item.position : 0)
+                        Layout.leftMargin: 6
+                        text: backend.formatTime(scrubBar.displayPos)
                               + " / "
                               + backend.formatTime(playerLoader.item ? playerLoader.item.duration : 0)
                         color: "#FFFFFF"
@@ -1393,21 +1686,110 @@ ApplicationWindow {
 
                     Item { Layout.fillWidth: true }
 
-                    Button {
-                        text: win.muted ? qsTr("Muted") : qsTr("Vol")
-                        flat: true
-                        onClicked: win.toggleMute()
+                    // Playback speed pill (cycles 0.5x .. 2x)
+                    Rectangle {
+                        implicitWidth: speedLbl.implicitWidth + 18
+                        Layout.preferredHeight: 28
+                        radius: 14
+                        color: speedMouse.containsMouse ? "#33FFFFFF" : "#1FFFFFFF"
+                        border.width: 1
+                        border.color: (playerLoader.item && Math.abs(playerLoader.item.speed - 1.0) > 0.05) ? theme.accent : "#33FFFFFF"
+                        Label {
+                            id: speedLbl
+                            anchors.centerIn: parent
+                            text: (playerLoader.item ? playerLoader.item.speed : 1.0) + "×"
+                            color: "#FFFFFF"
+                            font.pixelSize: 11
+                            font.bold: true
+                            font.family: "monospace"
+                        }
+                        MouseArea {
+                            id: speedMouse
+                            anchors.fill: parent
+                            hoverEnabled: true
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: win.stepSpeed(0)
+                        }
                     }
 
-                    Slider {
-                        Layout.preferredWidth: 100
-                        from: 0
-                        to: 100
-                        value: playerLoader.item ? playerLoader.item.volume : 100
-                        onMoved: {
-                            win.muted = (value <= 0)
-                            if (playerLoader.item) playerLoader.item.setVolume(value)
-                            win.wakeOsd()
+                    // Mute icon button
+                    Rectangle {
+                        Layout.preferredWidth: 34
+                        Layout.preferredHeight: 34
+                        radius: 17
+                        color: muteMouse.containsMouse ? "#33FFFFFF" : "transparent"
+                        Label {
+                            anchors.centerIn: parent
+                            text: win.muted || (playerLoader.item && playerLoader.item.volume <= 0) ? "🔇" : "🔊"
+                            font.pixelSize: 15
+                        }
+                        MouseArea {
+                            id: muteMouse
+                            anchors.fill: parent
+                            hoverEnabled: true
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: win.toggleMute()
+                        }
+                    }
+
+                    // Sleek custom volume bar
+                    Item {
+                        id: volBar
+                        Layout.preferredWidth: 92
+                        Layout.preferredHeight: 24
+                        readonly property real volRatio: Math.max(0, Math.min(1, (playerLoader.item ? playerLoader.item.volume : 100) / 100.0))
+
+                        Rectangle {
+                            anchors.left: parent.left
+                            anchors.right: parent.right
+                            anchors.verticalCenter: parent.verticalCenter
+                            height: volMouse.containsMouse || volMouse.pressed ? 6 : 4
+                            radius: height / 2
+                            color: "#4DFFFFFF"
+                            Rectangle {
+                                anchors.left: parent.left
+                                anchors.top: parent.top
+                                anchors.bottom: parent.bottom
+                                width: parent.width * volBar.volRatio
+                                radius: parent.radius
+                                color: theme.accent
+                            }
+                        }
+
+                        MouseArea {
+                            id: volMouse
+                            anchors.fill: parent
+                            hoverEnabled: true
+                            cursorShape: Qt.PointingHandCursor
+                            function applyVol(mx) {
+                                const v = Math.round(Math.max(0, Math.min(1, mx / Math.max(1, width))) * 100)
+                                win.muted = (v <= 0)
+                                if (playerLoader.item) playerLoader.item.setVolume(v)
+                                win.wakeOsd()
+                            }
+                            onPressed: (mouse) => applyVol(mouse.x)
+                            onPositionChanged: (mouse) => { if (pressed) applyVol(mouse.x) }
+                        }
+                    }
+
+                    // Fullscreen button
+                    Rectangle {
+                        Layout.preferredWidth: 34
+                        Layout.preferredHeight: 34
+                        radius: 17
+                        color: fsMouse.containsMouse ? "#33FFFFFF" : "transparent"
+                        Label {
+                            anchors.centerIn: parent
+                            text: win.visibility === Window.FullScreen ? "⤢" : "⛶"
+                            color: "#FFFFFF"
+                            font.pixelSize: 16
+                        }
+                        MouseArea {
+                            id: fsMouse
+                            anchors.fill: parent
+                            hoverEnabled: true
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: { win.toggleFullscreen(); win.wakeOsd() }
                         }
                     }
                 }
