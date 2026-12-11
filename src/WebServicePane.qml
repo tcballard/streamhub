@@ -15,24 +15,11 @@ Item {
         backgroundColor: "#000000"
 
         profile: WebEngineProfile {
-            storageName: "omarchy-streaming"
+            storageName: "streamhub"
             offTheRecord: false
             persistentCookiesPolicy: WebEngineProfile.ForcePersistentCookies
             httpUserAgent: "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36"
         }
-
-        userScripts: [
-            WebEngineScript {
-                name: "streamhub-tv-polish"
-                injectionPoint: WebEngineScript.DocumentReady
-                worldId: WebEngineScript.MainWorld
-                sourceCode: "(() => {
-                    const style = document.createElement('style');
-                    style.textContent = '::-webkit-scrollbar { display: none !important; width: 0 !important; height: 0 !important; } * { scrollbar-width: none !important; }';
-                    document.head && document.head.appendChild(style);
-                })();"
-            }
-        ]
 
         settings.fullScreenSupportEnabled: true
         settings.playbackRequiresUserGesture: false
@@ -40,6 +27,17 @@ Item {
         settings.javascriptEnabled: true
         settings.javascriptCanOpenWindows: true
         settings.localStorageEnabled: true
+
+        onLoadingChanged: (loadRequest) => {
+            if (loadRequest.status === WebEngineView.LoadSucceededStatus) {
+                webView.runJavaScript(
+                    "(() => { if (document.getElementById('streamhub-css')) return;"
+                    + "const s = document.createElement('style'); s.id = 'streamhub-css';"
+                    + "s.textContent = '::-webkit-scrollbar{display:none!important;width:0!important;height:0!important;}*{scrollbar-width:none!important;}';"
+                    + "document.head && document.head.appendChild(s); })();"
+                )
+            }
+        }
 
         onNewWindowRequested: (request) => {
             request.openIn(webView)
