@@ -8,6 +8,7 @@
 #include <QObject>
 #include <QString>
 #include <QVariantList>
+#include <functional>
 
 class Backend : public QObject {
     Q_OBJECT
@@ -36,6 +37,8 @@ class Backend : public QObject {
     Q_PROPERTY(QString currentChannel READ currentChannel NOTIFY currentVideoChanged)
     Q_PROPERTY(double currentResumePosition READ currentResumePosition NOTIFY currentVideoChanged)
     Q_PROPERTY(QString statusMessage READ statusMessage NOTIFY statusMessageChanged)
+    Q_PROPERTY(QString streamError READ streamError NOTIFY streamErrorChanged)
+    Q_PROPERTY(bool resolvingStream READ resolvingStream NOTIFY resolvingStreamChanged)
     Q_PROPERTY(QString hwLabel READ hwLabel CONSTANT)
     Q_PROPERTY(bool siriRemoteConnected READ siriRemoteConnected NOTIFY siriRemoteChanged)
     Q_PROPERTY(bool tvMode READ tvMode WRITE setTvMode NOTIFY tvModeChanged)
@@ -71,6 +74,8 @@ public:
     QString currentChannel() const { return m_currentChannel; }
     double currentResumePosition() const { return m_currentResumePosition; }
     QString statusMessage() const { return m_statusMessage; }
+    QString streamError() const { return m_streamError; }
+    bool resolvingStream() const { return m_resolvingStream; }
     QString hwLabel() const { return m_hwLabel; }
     bool siriRemoteConnected() const { return m_siriRemoteConnected; }
     bool tvMode() const { return m_tvMode; }
@@ -89,6 +94,7 @@ public:
     Q_INVOKABLE void playVideo(const QString &url, const QString &title,
                                const QString &channel = {}, const QString &thumbnail = {},
                                double resumeAt = 0.0);
+    Q_INVOKABLE void retryCurrentVideo();
     Q_INVOKABLE void preResolveVideo(const QString &url);
     Q_INVOKABLE void setPreferredQuality(int height, double currentPosition = 0.0);
     Q_INVOKABLE void setSponsorBlockEnabled(bool on);
@@ -129,6 +135,8 @@ signals:
     void sponsorBlockChanged();
     void sponsorSegmentsChanged();
     void statusMessageChanged();
+    void streamErrorChanged();
+    void resolvingStreamChanged();
     void siriRemoteChanged();
     void tvModeChanged();
     void makaseModeChanged();
@@ -143,7 +151,14 @@ private:
     void startFastSearch(const QString &query, const QString &cacheKey = {});
     void startBrowseFeed(const QString &browseId, const QString &label, const QString &cacheKey = {});
     void resolveCurrentVideoStream(const QString &url);
-    void applyResolvedPlayerJson(const QByteArray &json);
+    void ensureVisitorData(std::function<void()> onReady);
+    void fetchPlayerForVideo(const QString &url, const QString &videoId);
+    void fetchHlsManifest(const QString &url, const QString &videoId,
+                          const QString &hlsUrl, const QString &captionUrl);
+    void applyResolvedPlayerJson(const QString &url, const QString &videoId, const QByteArray &json);
+    void applyResolvedHls(const QString &videoId, const QByteArray &m3u8, const QString &captionUrl);
+    void setStreamError(const QString &err);
+    void setResolvingStream(bool resolving);
     void fetchSponsorSegments(const QString &videoId);
     const YouTubeAuth &ensureYouTubeAuth();
     void launchWebApp(const QString &id, const QString &url);
@@ -159,8 +174,12 @@ private:
     QNetworkAccessManager *m_nam = nullptr;
     QNetworkReply *m_searchReply = nullptr;
     QNetworkReply *m_resolveReply = nullptr;
+    QNetworkReply *m_hlsReply = nullptr;
+    QNetworkReply *m_visitorReply = nullptr;
     QNetworkReply *m_preResolveReply = nullptr;
     QNetworkReply *m_sponsorReply = nullptr;
+    QString m_visitorData;
+    QList<std::function<void()>> m_visitorWaiters;
     QString m_historyPath;
     QString m_servicesPath;
     QString m_feedCachePath;
@@ -175,6 +194,8 @@ private:
     int m_preferredQuality = 0; // 0 = Auto (device maxHeight)
     bool m_sponsorBlockEnabled = true;
     QHash<QString, QByteArray> m_playerJsonCache;
+    QHash<QString, QByteArray> m_hlsCache;
+    QHash<QString, QString> m_captionCache;
     QStringList m_playerCacheOrder;
     QVariantList m_sponsorSegments;
     QHash<QString, QVariantList> m_feedCache;
@@ -199,6 +220,8 @@ private:
     QString m_currentThumbnail;
     double m_currentResumePosition = 0.0;
     QString m_statusMessage;
+    QString m_streamError;
+    bool m_resolvingStream = false;
     QString m_hwLabel;
     bool m_siriRemoteConnected = false;
     bool m_tvMode = false;

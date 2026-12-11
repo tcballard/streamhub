@@ -38,6 +38,7 @@ ApplicationWindow {
     property var upNextVideo: null
     property int upNextCountdown: 0
     property string hudText: ""
+    property string playerErrorText: ""
     readonly property var speeds: [0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0]
     readonly property var categories: backend.cookieBrowser.length > 0
                                       ? ["Home", "Subscriptions", "Watch Later", "Trending", "Tech", "Music", "Gaming"]
@@ -55,11 +56,13 @@ ApplicationWindow {
         function onPlayingChanged() {
             if (backend.playing) {
                 win.resumeApplied = false
+                win.playerErrorText = ""
                 win.upNextVideo = null
                 win.upNextCountdown = 0
                 upNextTimer.stop()
                 win.wakeOsd()
             } else {
+                win.playerErrorText = ""
                 win.upNextVideo = null
                 win.upNextCountdown = 0
                 upNextTimer.stop()
@@ -991,11 +994,15 @@ ApplicationWindow {
                                                 color: "#CC000000"
                                                 border.width: 1
                                                 border.color: "#88FFFFFF"
-                                                Label {
+                                                Image {
                                                     anchors.centerIn: parent
-                                                    text: "▶"
-                                                    font.pixelSize: 16
-                                                    color: "#FFFFFF"
+                                                    anchors.horizontalCenterOffset: 1
+                                                    width: 18
+                                                    height: 18
+                                                    source: backend.themedIcon("qrc:/icons/ui/play.svg", "#FFFFFF")
+                                                    sourceSize.width: 36
+                                                    sourceSize.height: 36
+                                                    smooth: true
                                                 }
                                             }
                                         }
@@ -1192,11 +1199,14 @@ ApplicationWindow {
                     ToolTip.visible: navSearchMouse.containsMouse
                     ToolTip.text: qsTr("Search")
 
-                    Label {
+                    Image {
                         anchors.centerIn: parent
-                        text: "⌕"
-                        font.pixelSize: 22
-                        color: searchField.activeFocus ? theme.accent : theme.foreground
+                        width: 20
+                        height: 20
+                        source: backend.themedIcon("qrc:/icons/ui/search.svg", searchField.activeFocus ? theme.accent : theme.foreground)
+                        sourceSize.width: 40
+                        sourceSize.height: 40
+                        smooth: true
                     }
 
                     MouseArea {
@@ -1315,11 +1325,15 @@ ApplicationWindow {
                     ToolTip.visible: navCcMouse.containsMouse
                     ToolTip.text: qsTr("Control Center")
 
-                    Label {
+                    Image {
                         anchors.centerIn: parent
-                        text: "⚙"
-                        font.pixelSize: 19
-                        opacity: 0.85
+                        width: 20
+                        height: 20
+                        source: backend.themedIcon("qrc:/icons/ui/sliders.svg", controlCenter.opened ? theme.accent : theme.foreground)
+                        sourceSize.width: 40
+                        sourceSize.height: 40
+                        opacity: 0.88
+                        smooth: true
                     }
 
                     MouseArea {
@@ -1432,6 +1446,10 @@ ApplicationWindow {
                             mpv.seekAbsolute(backend.currentResumePosition)
                         }
                     }
+                    onPlaybackError: (msg) => {
+                        win.playerErrorText = msg
+                        win.wakeOsd()
+                    }
                     onPlaybackEnded: {
                         const next = backend.nextVideo()
                         if (next && next.url) {
@@ -1446,6 +1464,7 @@ ApplicationWindow {
                         function onStreamReady(videoUrl, audioUrl, captionUrl) {
                             if (backend.playing && videoUrl.length > 0) {
                                 win.resumeApplied = false
+                                win.playerErrorText = ""
                                 win.lastSponsorSkipEnd = -1
                                 win.upNextVideo = null
                                 win.upNextCountdown = 0
@@ -1506,14 +1525,109 @@ ApplicationWindow {
             }
         }
 
-        // Center buffering / paused badge
+        // Center error card (shown if YouTube resolution or mpv fails)
         Rectangle {
+            readonly property string errText: backend.streamError.length > 0 ? backend.streamError : win.playerErrorText
             anchors.centerIn: parent
-            visible: playerLoader.item ? (playerLoader.item.buffering || playerLoader.item.paused) : true
+            visible: errText.length > 0
+            width: Math.min(460, parent.width - 48)
+            implicitHeight: errCol.implicitHeight + 40
             radius: 16
-            color: "#CC000000"
-            implicitWidth: centerRow.implicitWidth + 32
-            implicitHeight: 56
+            color: "#E612121A"
+            border.width: 1
+            border.color: "#38FFFFFF"
+            z: 16
+
+            ColumnLayout {
+                id: errCol
+                anchors.fill: parent
+                anchors.margins: 20
+                spacing: 14
+
+                Label {
+                    text: qsTr("Playback error")
+                    color: "#FFFFFF"
+                    font.pixelSize: 16
+                    font.weight: Font.Bold
+                }
+
+                Label {
+                    text: parent.parent.errText
+                    color: "#CCCCCC"
+                    font.pixelSize: 13
+                    wrapMode: Text.WordWrap
+                    Layout.fillWidth: true
+                }
+
+                RowLayout {
+                    spacing: 10
+                    Layout.topMargin: 4
+
+                    Rectangle {
+                        implicitWidth: retryLbl.implicitWidth + 28
+                        implicitHeight: 36
+                        radius: 18
+                        color: theme.accent
+                        scale: retryMouse.pressed ? 0.96 : 1.0
+                        Label {
+                            id: retryLbl
+                            anchors.centerIn: parent
+                            text: qsTr("Retry")
+                            color: theme.accentForeground
+                            font.pixelSize: 13
+                            font.weight: Font.DemiBold
+                        }
+                        MouseArea {
+                            id: retryMouse
+                            anchors.fill: parent
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: {
+                                win.playerErrorText = ""
+                                backend.retryCurrentVideo()
+                            }
+                        }
+                    }
+
+                    Rectangle {
+                        implicitWidth: errBackLbl.implicitWidth + 24
+                        implicitHeight: 36
+                        radius: 18
+                        color: errBackMouse.containsMouse ? "#33FFFFFF" : "#1FFFFFFF"
+                        border.width: 1
+                        border.color: "#33FFFFFF"
+                        Label {
+                            id: errBackLbl
+                            anchors.centerIn: parent
+                            text: qsTr("Back")
+                            color: "#FFFFFF"
+                            font.pixelSize: 13
+                            font.weight: Font.Medium
+                        }
+                        MouseArea {
+                            id: errBackMouse
+                            anchors.fill: parent
+                            hoverEnabled: true
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: win.stopAndSave()
+                        }
+                    }
+                }
+            }
+        }
+
+        // Center loading / buffering pill
+        Rectangle {
+            readonly property bool hasError: backend.streamError.length > 0 || win.playerErrorText.length > 0
+            readonly property bool isLoading: backend.resolvingStream || !playerLoader.item || playerLoader.item.buffering
+            anchors.centerIn: parent
+            visible: !hasError && isLoading
+            radius: 26
+            color: "#D9111118"
+            border.width: 1
+            border.color: "#28FFFFFF"
+            implicitWidth: centerRow.implicitWidth + 36
+            implicitHeight: 52
+            z: 14
 
             RowLayout {
                 id: centerRow
@@ -1521,18 +1635,54 @@ ApplicationWindow {
                 spacing: 12
 
                 BusyIndicator {
-                    running: playerLoader.item ? playerLoader.item.buffering : true
-                    visible: playerLoader.item ? playerLoader.item.buffering : true
-                    implicitWidth: 28
-                    implicitHeight: 28
+                    running: parent.parent.visible
+                    implicitWidth: 24
+                    implicitHeight: 24
                 }
                 Label {
-                    text: (playerLoader.item && playerLoader.item.buffering)
-                          ? qsTr("Buffering video...")
-                          : qsTr("Paused")
+                    text: backend.resolvingStream ? qsTr("Loading video...") : qsTr("Buffering...")
                     color: "#FFFFFF"
-                    font.pixelSize: 15
+                    font.pixelSize: 14
                     font.weight: Font.DemiBold
+                }
+            }
+        }
+
+        // Center Apple TV / YouTube glass Play indicator when paused
+        Rectangle {
+            readonly property bool hasError: backend.streamError.length > 0 || win.playerErrorText.length > 0
+            readonly property bool isLoading: backend.resolvingStream || !playerLoader.item || playerLoader.item.buffering
+            anchors.centerIn: parent
+            visible: !hasError && !isLoading && playerLoader.item && playerLoader.item.paused
+            width: 72
+            height: 72
+            radius: 36
+            color: centerPlayMouse.containsMouse ? "#CC181822" : "#A612121A"
+            border.width: 1.5
+            border.color: "#4DFFFFFF"
+            scale: centerPlayMouse.pressed ? 0.92 : (centerPlayMouse.containsMouse ? 1.06 : 1.0)
+            Behavior on scale { NumberAnimation { duration: 100 } }
+            z: 14
+
+            Image {
+                anchors.centerIn: parent
+                anchors.horizontalCenterOffset: 2
+                width: 28
+                height: 28
+                source: backend.themedIcon("qrc:/icons/ui/play.svg", "#FFFFFF")
+                sourceSize.width: 56
+                sourceSize.height: 56
+                smooth: true
+            }
+
+            MouseArea {
+                id: centerPlayMouse
+                anchors.fill: parent
+                hoverEnabled: true
+                cursorShape: Qt.PointingHandCursor
+                onClicked: {
+                    if (playerLoader.item) playerLoader.item.togglePause()
+                    win.wakeOsd()
                 }
             }
         }
@@ -1613,8 +1763,8 @@ ApplicationWindow {
             anchors.top: parent.top
             anchors.left: parent.left
             anchors.right: parent.right
-            height: 88
-            opacity: win.osdVisible || (playerLoader.item && (playerLoader.item.paused || playerLoader.item.buffering)) ? 1.0 : 0.0
+            height: 92
+            opacity: win.osdVisible || backend.resolvingStream || backend.streamError.length > 0 || (playerLoader.item && (playerLoader.item.paused || playerLoader.item.buffering)) ? 1.0 : 0.0
             visible: opacity > 0.01
             Behavior on opacity { NumberAnimation { duration: 200 } }
 
@@ -1625,16 +1775,50 @@ ApplicationWindow {
 
             RowLayout {
                 anchors.fill: parent
-                anchors.leftMargin: 20
-                anchors.rightMargin: 20
-                anchors.topMargin: 12
+                anchors.leftMargin: 24
+                anchors.rightMargin: 24
+                anchors.topMargin: 16
                 anchors.bottomMargin: 20
-                spacing: 14
+                spacing: 16
 
-                Button {
-                    text: qsTr("← Back")
-                    flat: true
-                    onClicked: win.stopAndSave()
+                // Translucent glass pill Back button
+                Rectangle {
+                    implicitWidth: backRow.implicitWidth + 24
+                    Layout.preferredHeight: 36
+                    radius: 18
+                    color: backBtnMouse.pressed ? "#4DFFFFFF" : (backBtnMouse.containsMouse ? "#38FFFFFF" : "#22FFFFFF")
+                    border.width: 1
+                    border.color: backBtnMouse.containsMouse ? "#55FFFFFF" : "#2EFFFFFF"
+                    scale: backBtnMouse.pressed ? 0.96 : 1.0
+                    Behavior on scale { NumberAnimation { duration: 80 } }
+
+                    RowLayout {
+                        id: backRow
+                        anchors.centerIn: parent
+                        spacing: 6
+                        Image {
+                            Layout.preferredWidth: 16
+                            Layout.preferredHeight: 16
+                            source: backend.themedIcon("qrc:/icons/ui/back.svg", "#FFFFFF")
+                            sourceSize.width: 32
+                            sourceSize.height: 32
+                            smooth: true
+                        }
+                        Label {
+                            text: qsTr("Back")
+                            color: "#FFFFFF"
+                            font.pixelSize: 13
+                            font.weight: Font.DemiBold
+                        }
+                    }
+
+                    MouseArea {
+                        id: backBtnMouse
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: win.stopAndSave()
+                    }
                 }
 
                 ColumnLayout {
@@ -1651,19 +1835,56 @@ ApplicationWindow {
                     Label {
                         text: backend.currentChannel
                         font.pixelSize: 12
-                        color: "#CCCCCC"
+                        color: "#B8FFFFFF"
                         visible: text.length > 0
                         elide: Text.ElideRight
                         Layout.fillWidth: true
                     }
                 }
 
-                Button {
-                    text: win.visibility === Window.FullScreen ? qsTr("Windowed") : qsTr("Fullscreen")
-                    flat: true
-                    onClicked: {
-                        win.toggleFullscreen()
-                        win.wakeOsd()
+                // Translucent glass pill Fullscreen / Windowed button
+                Rectangle {
+                    implicitWidth: topFsRow.implicitWidth + 24
+                    Layout.preferredHeight: 36
+                    radius: 18
+                    color: topFsMouse.pressed ? "#4DFFFFFF" : (topFsMouse.containsMouse ? "#38FFFFFF" : "#22FFFFFF")
+                    border.width: 1
+                    border.color: topFsMouse.containsMouse ? "#55FFFFFF" : "#2EFFFFFF"
+                    scale: topFsMouse.pressed ? 0.96 : 1.0
+                    Behavior on scale { NumberAnimation { duration: 80 } }
+
+                    RowLayout {
+                        id: topFsRow
+                        anchors.centerIn: parent
+                        spacing: 7
+                        Image {
+                            Layout.preferredWidth: 15
+                            Layout.preferredHeight: 15
+                            source: backend.themedIcon(
+                                win.visibility === Window.FullScreen ? "qrc:/icons/ui/windowed.svg" : "qrc:/icons/ui/fullscreen.svg",
+                                "#FFFFFF"
+                            )
+                            sourceSize.width: 30
+                            sourceSize.height: 30
+                            smooth: true
+                        }
+                        Label {
+                            text: win.visibility === Window.FullScreen ? qsTr("Windowed") : qsTr("Fullscreen")
+                            color: "#FFFFFF"
+                            font.pixelSize: 13
+                            font.weight: Font.DemiBold
+                        }
+                    }
+
+                    MouseArea {
+                        id: topFsMouse
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: {
+                            win.toggleFullscreen()
+                            win.wakeOsd()
+                        }
                     }
                 }
             }
@@ -1788,22 +2009,27 @@ ApplicationWindow {
                     }
                 }
 
-                // Tactile transport & volume bar
+                // Tactile vector transport & volume bar (zero emoji)
                 RowLayout {
                     Layout.fillWidth: true
-                    spacing: 10
+                    spacing: 8
 
                     // Previous video
                     Rectangle {
-                        Layout.preferredWidth: 34
-                        Layout.preferredHeight: 34
-                        radius: 17
-                        color: prevMouse.containsMouse ? "#33FFFFFF" : "transparent"
-                        Label {
+                        Layout.preferredWidth: 36
+                        Layout.preferredHeight: 36
+                        radius: 18
+                        color: prevMouse.pressed ? "#44FFFFFF" : (prevMouse.containsMouse ? "#28FFFFFF" : "transparent")
+                        scale: prevMouse.pressed ? 0.92 : 1.0
+                        Behavior on scale { NumberAnimation { duration: 80 } }
+                        Image {
                             anchors.centerIn: parent
-                            text: "⏮"
-                            color: "#FFFFFF"
-                            font.pixelSize: 15
+                            width: 18
+                            height: 18
+                            source: backend.themedIcon("qrc:/icons/ui/prev.svg", "#FFFFFF")
+                            sourceSize.width: 36
+                            sourceSize.height: 36
+                            smooth: true
                         }
                         MouseArea {
                             id: prevMouse
@@ -1816,17 +2042,20 @@ ApplicationWindow {
 
                     // Rewind 10s
                     Rectangle {
-                        Layout.preferredWidth: 42
-                        Layout.preferredHeight: 34
-                        radius: 17
-                        color: rwMouse.containsMouse ? "#33FFFFFF" : "transparent"
-                        Label {
+                        Layout.preferredWidth: 38
+                        Layout.preferredHeight: 36
+                        radius: 18
+                        color: rwMouse.pressed ? "#44FFFFFF" : (rwMouse.containsMouse ? "#28FFFFFF" : "transparent")
+                        scale: rwMouse.pressed ? 0.92 : 1.0
+                        Behavior on scale { NumberAnimation { duration: 80 } }
+                        Image {
                             anchors.centerIn: parent
-                            text: "-10"
-                            color: "#FFFFFF"
-                            font.pixelSize: 12
-                            font.bold: true
-                            font.family: "monospace"
+                            width: 22
+                            height: 22
+                            source: backend.themedIcon("qrc:/icons/ui/rewind10.svg", "#FFFFFF")
+                            sourceSize.width: 44
+                            sourceSize.height: 44
+                            smooth: true
                         }
                         MouseArea {
                             id: rwMouse
@@ -1837,21 +2066,28 @@ ApplicationWindow {
                         }
                     }
 
-                    // Prominent Play / Pause circle
+                    // Prominent Play / Pause accent circle
                     Rectangle {
-                        Layout.preferredWidth: 42
-                        Layout.preferredHeight: 42
-                        radius: 21
+                        Layout.preferredWidth: 44
+                        Layout.preferredHeight: 44
+                        radius: 22
                         color: theme.accent
                         scale: ppMouse.pressed ? 0.92 : (ppMouse.containsMouse ? 1.06 : 1.0)
                         Behavior on scale { NumberAnimation { duration: 90 } }
 
-                        Label {
+                        Image {
+                            readonly property bool isPaused: playerLoader.item ? playerLoader.item.paused : false
                             anchors.centerIn: parent
-                            text: (playerLoader.item && playerLoader.item.paused) ? "▶" : "⏸"
-                            color: theme.accentForeground
-                            font.pixelSize: 16
-                            font.bold: true
+                            anchors.horizontalCenterOffset: isPaused ? 1 : 0
+                            width: 20
+                            height: 20
+                            source: backend.themedIcon(
+                                isPaused ? "qrc:/icons/ui/play.svg" : "qrc:/icons/ui/pause.svg",
+                                theme.accentForeground
+                            )
+                            sourceSize.width: 40
+                            sourceSize.height: 40
+                            smooth: true
                         }
                         MouseArea {
                             id: ppMouse
@@ -1867,17 +2103,20 @@ ApplicationWindow {
 
                     // Forward 10s
                     Rectangle {
-                        Layout.preferredWidth: 42
-                        Layout.preferredHeight: 34
-                        radius: 17
-                        color: ffMouse.containsMouse ? "#33FFFFFF" : "transparent"
-                        Label {
+                        Layout.preferredWidth: 38
+                        Layout.preferredHeight: 36
+                        radius: 18
+                        color: ffMouse.pressed ? "#44FFFFFF" : (ffMouse.containsMouse ? "#28FFFFFF" : "transparent")
+                        scale: ffMouse.pressed ? 0.92 : 1.0
+                        Behavior on scale { NumberAnimation { duration: 80 } }
+                        Image {
                             anchors.centerIn: parent
-                            text: "+10"
-                            color: "#FFFFFF"
-                            font.pixelSize: 12
-                            font.bold: true
-                            font.family: "monospace"
+                            width: 22
+                            height: 22
+                            source: backend.themedIcon("qrc:/icons/ui/forward10.svg", "#FFFFFF")
+                            sourceSize.width: 44
+                            sourceSize.height: 44
+                            smooth: true
                         }
                         MouseArea {
                             id: ffMouse
@@ -1890,15 +2129,20 @@ ApplicationWindow {
 
                     // Next video
                     Rectangle {
-                        Layout.preferredWidth: 34
-                        Layout.preferredHeight: 34
-                        radius: 17
-                        color: nextMouse.containsMouse ? "#33FFFFFF" : "transparent"
-                        Label {
+                        Layout.preferredWidth: 36
+                        Layout.preferredHeight: 36
+                        radius: 18
+                        color: nextMouse.pressed ? "#44FFFFFF" : (nextMouse.containsMouse ? "#28FFFFFF" : "transparent")
+                        scale: nextMouse.pressed ? 0.92 : 1.0
+                        Behavior on scale { NumberAnimation { duration: 80 } }
+                        Image {
                             anchors.centerIn: parent
-                            text: "⏭"
-                            color: "#FFFFFF"
-                            font.pixelSize: 15
+                            width: 18
+                            height: 18
+                            source: backend.themedIcon("qrc:/icons/ui/next.svg", "#FFFFFF")
+                            sourceSize.width: 36
+                            sourceSize.height: 36
+                            smooth: true
                         }
                         MouseArea {
                             id: nextMouse
@@ -1909,14 +2153,22 @@ ApplicationWindow {
                         }
                     }
 
-                    Label {
-                        Layout.leftMargin: 6
-                        text: backend.formatTime(scrubBar.displayPos)
-                              + " / "
-                              + backend.formatTime(playerLoader.item ? playerLoader.item.duration : 0)
-                        color: "#FFFFFF"
-                        font.family: "monospace"
-                        font.pixelSize: 12
+                    Row {
+                        Layout.leftMargin: 8
+                        spacing: 4
+                        Label {
+                            text: backend.formatTime(scrubBar.displayPos)
+                            color: "#FFFFFF"
+                            font.family: "monospace"
+                            font.pixelSize: 12
+                            font.weight: Font.DemiBold
+                        }
+                        Label {
+                            text: "/ " + backend.formatTime(playerLoader.item ? playerLoader.item.duration : 0)
+                            color: "#99FFFFFF"
+                            font.family: "monospace"
+                            font.pixelSize: 12
+                        }
                     }
 
                     Item { Layout.fillWidth: true }
@@ -1924,10 +2176,10 @@ ApplicationWindow {
                     // Captions (CC) pill
                     Rectangle {
                         visible: backend.currentCaptionUrl.length > 0
-                        implicitWidth: ccLbl.implicitWidth + 16
-                        Layout.preferredHeight: 28
-                        radius: 14
-                        color: (playerLoader.item && playerLoader.item.subtitlesEnabled) ? theme.accent : (ccMouse.containsMouse ? "#33FFFFFF" : "#1FFFFFFF")
+                        implicitWidth: ccLbl.implicitWidth + 18
+                        Layout.preferredHeight: 30
+                        radius: 15
+                        color: (playerLoader.item && playerLoader.item.subtitlesEnabled) ? theme.accent : (ccMouse.containsMouse ? "#38FFFFFF" : "#22FFFFFF")
                         border.width: 1
                         border.color: (playerLoader.item && playerLoader.item.subtitlesEnabled) ? theme.accent : "#33FFFFFF"
                         Label {
@@ -1957,10 +2209,10 @@ ApplicationWindow {
                     // Quality switcher pill (1080p / 720p / 480p)
                     Rectangle {
                         visible: backend.currentQuality > 0
-                        implicitWidth: qualLbl.implicitWidth + 16
-                        Layout.preferredHeight: 28
-                        radius: 14
-                        color: qualMouse.containsMouse ? "#33FFFFFF" : "#1FFFFFFF"
+                        implicitWidth: qualLbl.implicitWidth + 18
+                        Layout.preferredHeight: 30
+                        radius: 15
+                        color: qualMouse.containsMouse ? "#38FFFFFF" : "#22FFFFFF"
                         border.width: 1
                         border.color: "#33FFFFFF"
                         Label {
@@ -1984,9 +2236,9 @@ ApplicationWindow {
                     // Playback speed pill (cycles 0.5x .. 2x)
                     Rectangle {
                         implicitWidth: speedLbl.implicitWidth + 18
-                        Layout.preferredHeight: 28
-                        radius: 14
-                        color: speedMouse.containsMouse ? "#33FFFFFF" : "#1FFFFFFF"
+                        Layout.preferredHeight: 30
+                        radius: 15
+                        color: speedMouse.containsMouse ? "#38FFFFFF" : "#22FFFFFF"
                         border.width: 1
                         border.color: (playerLoader.item && Math.abs(playerLoader.item.speed - 1.0) > 0.05) ? theme.accent : "#33FFFFFF"
                         Label {
@@ -2007,16 +2259,24 @@ ApplicationWindow {
                         }
                     }
 
-                    // Mute icon button
+                    // Mute icon button (vector SVG)
                     Rectangle {
-                        Layout.preferredWidth: 34
-                        Layout.preferredHeight: 34
-                        radius: 17
-                        color: muteMouse.containsMouse ? "#33FFFFFF" : "transparent"
-                        Label {
+                        Layout.preferredWidth: 36
+                        Layout.preferredHeight: 36
+                        radius: 18
+                        color: muteMouse.pressed ? "#44FFFFFF" : (muteMouse.containsMouse ? "#28FFFFFF" : "transparent")
+                        Image {
+                            readonly property bool isMuted: win.muted || (playerLoader.item && playerLoader.item.volume <= 0)
                             anchors.centerIn: parent
-                            text: win.muted || (playerLoader.item && playerLoader.item.volume <= 0) ? "🔇" : "🔊"
-                            font.pixelSize: 15
+                            width: 18
+                            height: 18
+                            source: backend.themedIcon(
+                                isMuted ? "qrc:/icons/ui/vol-mute.svg" : "qrc:/icons/ui/vol-high.svg",
+                                "#FFFFFF"
+                            )
+                            sourceSize.width: 36
+                            sourceSize.height: 36
+                            smooth: true
                         }
                         MouseArea {
                             id: muteMouse
@@ -2027,10 +2287,10 @@ ApplicationWindow {
                         }
                     }
 
-                    // Sleek custom volume bar
+                    // Sleek custom volume bar with hover thumb
                     Item {
                         id: volBar
-                        Layout.preferredWidth: 92
+                        Layout.preferredWidth: 88
                         Layout.preferredHeight: 24
                         readonly property real volRatio: Math.max(0, Math.min(1, (playerLoader.item ? playerLoader.item.volume : 100) / 100.0))
 
@@ -2041,6 +2301,7 @@ ApplicationWindow {
                             height: volMouse.containsMouse || volMouse.pressed ? 6 : 4
                             radius: height / 2
                             color: "#4DFFFFFF"
+                            Behavior on height { NumberAnimation { duration: 100 } }
                             Rectangle {
                                 anchors.left: parent.left
                                 anchors.top: parent.top
@@ -2049,6 +2310,18 @@ ApplicationWindow {
                                 radius: parent.radius
                                 color: theme.accent
                             }
+                        }
+
+                        Rectangle {
+                            visible: volMouse.containsMouse || volMouse.pressed
+                            width: 12
+                            height: 12
+                            radius: 6
+                            anchors.verticalCenter: parent.verticalCenter
+                            x: Math.max(0, Math.min(parent.width - width, parent.width * volBar.volRatio - width / 2))
+                            color: "#FFFFFF"
+                            border.width: 1.5
+                            border.color: theme.accent
                         }
 
                         MouseArea {
@@ -2067,17 +2340,23 @@ ApplicationWindow {
                         }
                     }
 
-                    // Fullscreen button
+                    // Fullscreen button (vector SVG)
                     Rectangle {
-                        Layout.preferredWidth: 34
-                        Layout.preferredHeight: 34
-                        radius: 17
-                        color: fsMouse.containsMouse ? "#33FFFFFF" : "transparent"
-                        Label {
+                        Layout.preferredWidth: 36
+                        Layout.preferredHeight: 36
+                        radius: 18
+                        color: fsMouse.pressed ? "#44FFFFFF" : (fsMouse.containsMouse ? "#28FFFFFF" : "transparent")
+                        Image {
                             anchors.centerIn: parent
-                            text: win.visibility === Window.FullScreen ? "⤢" : "⛶"
-                            color: "#FFFFFF"
-                            font.pixelSize: 16
+                            width: 18
+                            height: 18
+                            source: backend.themedIcon(
+                                win.visibility === Window.FullScreen ? "qrc:/icons/ui/windowed.svg" : "qrc:/icons/ui/fullscreen.svg",
+                                "#FFFFFF"
+                            )
+                            sourceSize.width: 36
+                            sourceSize.height: 36
+                            smooth: true
                         }
                         MouseArea {
                             id: fsMouse

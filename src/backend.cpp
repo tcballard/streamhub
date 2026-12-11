@@ -152,9 +152,10 @@ Backend::Backend(QObject *parent, const QString &historyPath)
     loadHistory();
     loadFeedCache();
 
-    // Pre-warm TLS to YouTube so the first search/play skips handshake latency.
+    // Pre-warm TLS and YouTube visitorData so the first play skips handshake + token fetch.
     if (historyPath.isEmpty()) {
         m_nam->connectToHostEncrypted(QStringLiteral("www.youtube.com"), 443);
+        ensureVisitorData({});
     }
 
     // Pre-populate frame 1 immediately from disk cache on real app launch.
@@ -381,7 +382,9 @@ void Backend::startBrowseFeed(const QString &browseId, const QString &label, con
 
 void Backend::preResolveVideo(const QString &url) {
     const QString videoId = InnerTube::extractVideoId(url);
-    if (videoId.isEmpty() || m_playerJsonCache.contains(videoId))
+    if (videoId.isEmpty() || m_hlsCache.contains(videoId) || m_playerJsonCache.contains(videoId))
+        return;
+    if (m_visitorData.isEmpty())
         return;
 
     if (m_preResolveReply) {
@@ -393,10 +396,12 @@ void Backend::preResolveVideo(const QString &url) {
 
     QNetworkRequest req(QUrl("https://www.youtube.com/youtubei/v1/player?prettyPrint=false"));
     req.setHeader(QNetworkRequest::ContentTypeHeader, "application/json");
-    req.setRawHeader("User-Agent",
-                     "com.google.android.apps.youtube.vr.oculus/1.60.19 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip");
+    req.setRawHeader("User-Agent", InnerTube::kVisionOsUserAgent);
+    req.setRawHeader("X-Goog-Visitor-Id", m_visitorData.toUtf8());
+    req.setRawHeader("X-YouTube-Client-Name", "101");
+    req.setRawHeader("X-YouTube-Client-Version", "1.02");
 
-    m_preResolveReply = m_nam->post(req, InnerTube::buildPlayerPayload(videoId));
+    m_preResolveReply = m_nam->post(req, InnerTube::buildPlayerPayload(videoId, m_visitorData));
     connect(m_preResolveReply, &QNetworkReply::finished, this, [this, videoId] {
         QNetworkReply *reply = m_preResolveReply;
         m_preResolveReply = nullptr;
@@ -410,24 +415,156 @@ void Backend::preResolveVideo(const QString &url) {
         m_playerJsonCache.insert(videoId, body);
         m_playerCacheOrder.removeAll(videoId);
         m_playerCacheOrder.append(videoId);
-        while (m_playerCacheOrder.size() > 6)
-            m_playerJsonCache.remove(m_playerCacheOrder.takeFirst());
+        while (m_playerCacheOrder.size() > 6) {
+            const QString evicted = m_playerCacheOrder.takeFirst();
+            m_playerJsonCache.remove(evicted);
+            m_hlsCache.remove(evicted);
+            m_captionCache.remove(evicted);
+        }
     });
 }
 
-void Backend::applyResolvedPlayerJson(const QByteArray &json) {
+void Backend::setStreamError(const QString &err) {
+    if (m_streamError == err)
+        return;
+    m_streamError = err;
+    emit streamErrorChanged();
+}
+
+void Backend::setResolvingStream(bool resolving) {
+    if (m_resolvingStream == resolving)
+        return;
+    m_resolvingStream = resolving;
+    emit resolvingStreamChanged();
+}
+
+void Backend::ensureVisitorData(std::function<void()> onReady) {
+    if (!m_visitorData.isEmpty()) {
+        if (onReady)
+            onReady();
+        return;
+    }
+    if (onReady)
+        m_visitorWaiters.append(std::move(onReady));
+    if (m_visitorReply)
+        return;
+
+    QNetworkRequest req(QUrl("https://www.youtube.com/sw.js_data"));
+    req.setRawHeader("User-Agent", InnerTube::kVisionOsUserAgent);
+    m_visitorReply = m_nam->get(req);
+    connect(m_visitorReply, &QNetworkReply::finished, this, [this] {
+        QNetworkReply *reply = m_visitorReply;
+        m_visitorReply = nullptr;
+        if (reply) {
+            if (reply->error() == QNetworkReply::NoError) {
+                const QString vd = InnerTube::extractVisitorData(reply->readAll());
+                if (!vd.isEmpty())
+                    m_visitorData = vd;
+            }
+            reply->deleteLater();
+        }
+        auto waiters = std::move(m_visitorWaiters);
+        m_visitorWaiters.clear();
+        for (auto &fn : waiters) {
+            if (fn)
+                fn();
+        }
+    });
+}
+
+void Backend::applyResolvedHls(const QString &videoId, const QByteArray &m3u8,
+                               const QString &captionUrl) {
+    const int targetH = m_preferredQuality > 0 ? m_preferredQuality : m_maxHeight;
+    const ResolvedStream stream = InnerTube::parseHlsManifest(m3u8, targetH, captionUrl);
+    setResolvingStream(false);
+    if (!stream.ok()) {
+        const QString err = stream.error.isEmpty() ? tr("Could not parse video stream") : stream.error;
+        setStreamError(err);
+        setStatus(err);
+        return;
+    }
+    m_hlsCache.insert(videoId, m3u8);
+    if (!captionUrl.isEmpty())
+        m_captionCache.insert(videoId, captionUrl);
+    m_playerCacheOrder.removeAll(videoId);
+    m_playerCacheOrder.append(videoId);
+    while (m_playerCacheOrder.size() > 6) {
+        const QString evicted = m_playerCacheOrder.takeFirst();
+        m_playerJsonCache.remove(evicted);
+        m_hlsCache.remove(evicted);
+        m_captionCache.remove(evicted);
+    }
+
+    setStreamError({});
+    m_currentVideoStreamUrl = stream.videoUrl;
+    m_currentAudioStreamUrl = stream.audioUrl;
+    m_currentCaptionUrl = stream.captionUrl;
+    m_currentQuality = stream.selectedHeight > 0 ? stream.selectedHeight : targetH;
+    m_availableQualities.clear();
+    for (int h : stream.availableHeights)
+        m_availableQualities.append(h);
+    emit streamReady(m_currentVideoStreamUrl, m_currentAudioStreamUrl, m_currentCaptionUrl);
+}
+
+void Backend::fetchHlsManifest(const QString &url, const QString &videoId,
+                               const QString &hlsUrl, const QString &captionUrl) {
+    if (m_hlsReply) {
+        m_hlsReply->disconnect(this);
+        m_hlsReply->abort();
+        m_hlsReply->deleteLater();
+        m_hlsReply = nullptr;
+    }
+
+    QNetworkRequest req{QUrl(hlsUrl)};
+    req.setRawHeader("User-Agent", InnerTube::kVisionOsUserAgent);
+    m_hlsReply = m_nam->get(req);
+    connect(m_hlsReply, &QNetworkReply::finished, this, [this, url, videoId, captionUrl] {
+        QNetworkReply *reply = m_hlsReply;
+        m_hlsReply = nullptr;
+        if (!reply)
+            return;
+        const QByteArray body = reply->readAll();
+        const bool ok = (reply->error() == QNetworkReply::NoError);
+        const QString netErr = reply->errorString();
+        reply->deleteLater();
+
+        if (!m_playing || m_currentUrl != url)
+            return;
+
+        if (!ok || body.isEmpty()) {
+            setResolvingStream(false);
+            const QString err = tr("Could not load video stream (%1)").arg(netErr);
+            setStreamError(err);
+            setStatus(err);
+            return;
+        }
+        applyResolvedHls(videoId, body, captionUrl);
+    });
+}
+
+void Backend::applyResolvedPlayerJson(const QString &url, const QString &videoId,
+                                      const QByteArray &json) {
     const int targetH = m_preferredQuality > 0 ? m_preferredQuality : m_maxHeight;
     const ResolvedStream stream = InnerTube::parsePlayerJson(json, targetH);
     if (!stream.ok()) {
-        if (!stream.error.isEmpty())
-            setStatus(stream.error);
-        else
-            setStatus(tr("YouTube search failed"));
+        setResolvingStream(false);
+        const QString err = !stream.error.isEmpty() ? stream.error : tr("Video unavailable");
+        setStreamError(err);
+        setStatus(err);
         return;
     }
 
-    m_currentVideoStreamUrl = !stream.videoUrl.isEmpty() ? stream.videoUrl : stream.hlsUrl;
-    m_currentAudioStreamUrl = !stream.videoUrl.isEmpty() ? stream.audioUrl : QString();
+    // Prefer single-variant HLS playlist parsing so libmpv opens 1 video + 1 audio
+    // stream immediately instead of probing all 30+ master HLS variants.
+    if (stream.videoUrl.isEmpty() && !stream.hlsUrl.isEmpty()) {
+        fetchHlsManifest(url, videoId, stream.hlsUrl, stream.captionUrl);
+        return;
+    }
+
+    setResolvingStream(false);
+    setStreamError({});
+    m_currentVideoStreamUrl = stream.videoUrl;
+    m_currentAudioStreamUrl = stream.audioUrl;
     m_currentCaptionUrl = stream.captionUrl;
     m_currentQuality = stream.selectedHeight > 0 ? stream.selectedHeight : targetH;
     m_availableQualities.clear();
@@ -495,12 +632,16 @@ void Backend::setPreferredQuality(int height, double currentPosition) {
 
     if (m_playing && !m_currentUrl.isEmpty()) {
         const QString videoId = InnerTube::extractVideoId(m_currentUrl);
-        if (!videoId.isEmpty() && m_playerJsonCache.contains(videoId)) {
+        if (!videoId.isEmpty()) {
             if (currentPosition > 3.0) {
                 m_currentResumePosition = currentPosition;
                 emit currentVideoChanged();
             }
-            applyResolvedPlayerJson(m_playerJsonCache.value(videoId));
+            if (m_hlsCache.contains(videoId)) {
+                applyResolvedHls(videoId, m_hlsCache.value(videoId), m_captionCache.value(videoId));
+            } else if (m_playerJsonCache.contains(videoId)) {
+                applyResolvedPlayerJson(m_currentUrl, videoId, m_playerJsonCache.value(videoId));
+            }
         }
     }
 }
@@ -523,39 +664,31 @@ void Backend::launchBluetoothSettings() {
     }
 }
 
-void Backend::resolveCurrentVideoStream(const QString &url) {
-    if (m_resolveReply) {
-        m_resolveReply->disconnect(this);
-        m_resolveReply->abort();
-        m_resolveReply->deleteLater();
-        m_resolveReply = nullptr;
-    }
-
-    m_currentVideoStreamUrl.clear();
-    m_currentAudioStreamUrl.clear();
-    m_currentCaptionUrl.clear();
-
-    const QString videoId = InnerTube::extractVideoId(url);
-    if (videoId.isEmpty()) {
-        m_currentVideoStreamUrl = url;
-        emit streamReady(m_currentVideoStreamUrl, {}, {});
+void Backend::retryCurrentVideo() {
+    if (!m_playing || m_currentUrl.isEmpty())
         return;
+    const QString videoId = InnerTube::extractVideoId(m_currentUrl);
+    if (!videoId.isEmpty()) {
+        m_playerJsonCache.remove(videoId);
+        m_hlsCache.remove(videoId);
     }
+    m_visitorData.clear();
+    resolveCurrentVideoStream(m_currentUrl);
+}
 
-    fetchSponsorSegments(videoId);
-
-    // Instant 0ms start if pre-resolved while hovering/highlighting!
-    if (m_playerJsonCache.contains(videoId)) {
-        applyResolvedPlayerJson(m_playerJsonCache.value(videoId));
+void Backend::fetchPlayerForVideo(const QString &url, const QString &videoId) {
+    if (!m_playing || m_currentUrl != url)
         return;
-    }
 
     QNetworkRequest req(QUrl("https://www.youtube.com/youtubei/v1/player?prettyPrint=false"));
     req.setHeader(QNetworkRequest::ContentTypeHeader, "application/json");
-    req.setRawHeader("User-Agent",
-                     "com.google.android.apps.youtube.vr.oculus/1.60.19 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip");
+    req.setRawHeader("User-Agent", InnerTube::kVisionOsUserAgent);
+    if (!m_visitorData.isEmpty())
+        req.setRawHeader("X-Goog-Visitor-Id", m_visitorData.toUtf8());
+    req.setRawHeader("X-YouTube-Client-Name", "101");
+    req.setRawHeader("X-YouTube-Client-Version", "1.02");
 
-    m_resolveReply = m_nam->post(req, InnerTube::buildPlayerPayload(videoId));
+    m_resolveReply = m_nam->post(req, InnerTube::buildPlayerPayload(videoId, m_visitorData));
     connect(m_resolveReply, &QNetworkReply::finished, this, [this, url, videoId] {
         QNetworkReply *reply = m_resolveReply;
         m_resolveReply = nullptr;
@@ -563,6 +696,7 @@ void Backend::resolveCurrentVideoStream(const QString &url) {
             return;
         const QByteArray body = reply->readAll();
         const bool ok = (reply->error() == QNetworkReply::NoError);
+        const QString netErr = reply->errorString();
         reply->deleteLater();
 
         if (!m_playing || m_currentUrl != url)
@@ -572,12 +706,64 @@ void Backend::resolveCurrentVideoStream(const QString &url) {
             m_playerJsonCache.insert(videoId, body);
             m_playerCacheOrder.removeAll(videoId);
             m_playerCacheOrder.append(videoId);
-            while (m_playerCacheOrder.size() > 6)
-                m_playerJsonCache.remove(m_playerCacheOrder.takeFirst());
-            applyResolvedPlayerJson(body);
+            while (m_playerCacheOrder.size() > 6) {
+                const QString evicted = m_playerCacheOrder.takeFirst();
+                m_playerJsonCache.remove(evicted);
+                m_hlsCache.remove(evicted);
+                m_captionCache.remove(evicted);
+            }
+            applyResolvedPlayerJson(url, videoId, body);
             return;
         }
-        setStatus(tr("YouTube search failed"));
+        setResolvingStream(false);
+        const QString err = tr("Could not connect to YouTube (%1)").arg(netErr);
+        setStreamError(err);
+        setStatus(err);
+    });
+}
+
+void Backend::resolveCurrentVideoStream(const QString &url) {
+    if (m_resolveReply) {
+        m_resolveReply->disconnect(this);
+        m_resolveReply->abort();
+        m_resolveReply->deleteLater();
+        m_resolveReply = nullptr;
+    }
+    if (m_hlsReply) {
+        m_hlsReply->disconnect(this);
+        m_hlsReply->abort();
+        m_hlsReply->deleteLater();
+        m_hlsReply = nullptr;
+    }
+
+    m_currentVideoStreamUrl.clear();
+    m_currentAudioStreamUrl.clear();
+    m_currentCaptionUrl.clear();
+    setStreamError({});
+    setResolvingStream(true);
+
+    const QString videoId = InnerTube::extractVideoId(url);
+    if (videoId.isEmpty()) {
+        setResolvingStream(false);
+        m_currentVideoStreamUrl = url;
+        emit streamReady(m_currentVideoStreamUrl, {}, {});
+        return;
+    }
+
+    fetchSponsorSegments(videoId);
+
+    // Instant 0ms start if HLS manifest or player JSON is already cached!
+    if (m_hlsCache.contains(videoId)) {
+        applyResolvedHls(videoId, m_hlsCache.value(videoId), m_captionCache.value(videoId));
+        return;
+    }
+    if (m_playerJsonCache.contains(videoId)) {
+        applyResolvedPlayerJson(url, videoId, m_playerJsonCache.value(videoId));
+        return;
+    }
+
+    ensureVisitorData([this, url, videoId] {
+        fetchPlayerForVideo(url, videoId);
     });
 }
 
@@ -898,6 +1084,14 @@ void Backend::stopPlayback() {
         m_resolveReply->deleteLater();
         m_resolveReply = nullptr;
     }
+    if (m_hlsReply) {
+        m_hlsReply->disconnect(this);
+        m_hlsReply->abort();
+        m_hlsReply->deleteLater();
+        m_hlsReply = nullptr;
+    }
+    setResolvingStream(false);
+    setStreamError({});
     m_playing = false;
     m_currentUrl.clear();
     m_currentVideoStreamUrl.clear();
@@ -1235,6 +1429,7 @@ QString Backend::themedIcon(const QString &qrcPath, const QString &primaryHex,
     svg.replace("#29A9FF", pHex, Qt::CaseInsensitive);
     svg.replace("url(#radial-gradient)", pHex, Qt::CaseInsensitive);
     svg.replace("#4A7BFF", pHex, Qt::CaseInsensitive);
+    svg.replace("currentColor", pHex, Qt::CaseInsensitive);
     svg.replace("#FF4C98", pHex, Qt::CaseInsensitive);
     svg.replace("#000000", darkerHex, Qt::CaseInsensitive);
 

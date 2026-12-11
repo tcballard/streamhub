@@ -73,4 +73,6 @@ private:
     double m_speed = 1.0;
     bool m_subtitlesEnabled = false;
     QString m_mediaTitle;
+    QString m_pendingSubtitleUrl;
+    bool m_subtitleAdded = false;
 };

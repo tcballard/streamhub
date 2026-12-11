@@ -1,4 +1,5 @@
 #include "mpvitem.h"
+#include "innertube.h"
 
 #include <QFile>
 #include <QOpenGLContext>
@@ -76,7 +77,7 @@ public:
             fbo->height(),
             0,
         };
-        int flipY = 0;
+        int flipY = 1;
         mpv_render_param params[] = {
             {MPV_RENDER_PARAM_OPENGL_FBO, &mpvFbo},
             {MPV_RENDER_PARAM_FLIP_Y, &flipY},
@@ -110,8 +111,9 @@ MpvItem::MpvItem(QQuickItem *parent) : QQuickFramebufferObject(parent) {
     mpv_set_option_string(m_mpv, "keep-open", "no");
     mpv_set_option_string(m_mpv, "sub-visibility", "no");
     mpv_set_option_string(m_mpv, "sub-auto", "no");
-    mpv_set_option_string(m_mpv, "user-agent",
-                          "com.google.android.apps.youtube.vr.oculus/1.60.19 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip");
+    mpv_set_option_string(m_mpv, "cache-pause-initial", "no");
+    mpv_set_option_string(m_mpv, "network-timeout", "10");
+    mpv_set_option_string(m_mpv, "user-agent", InnerTube::kVisionOsUserAgent);
 
     const int ram = totalRamMb();
     const bool lowRam = (ram > 0 && ram <= 2500);
@@ -271,19 +273,16 @@ void MpvItem::loadDirectStream(const QString &videoUrl, const QString &audioUrl,
     audioProp.u.list = &audioList;
     mpv_set_property(m_mpv, "audio-files", MPV_FORMAT_NODE, &audioProp);
 
-    const QByteArray sub = subtitleUrl.toUtf8();
-    mpv_node subItem{};
-    subItem.format = MPV_FORMAT_STRING;
-    subItem.u.string = const_cast<char *>(sub.constData());
-
-    mpv_node_list subList{};
-    subList.num = sub.isEmpty() ? 0 : 1;
-    subList.values = sub.isEmpty() ? nullptr : &subItem;
-
-    mpv_node subProp{};
-    subProp.format = MPV_FORMAT_NODE_ARRAY;
-    subProp.u.list = &subList;
-    mpv_set_property(m_mpv, "sub-files", MPV_FORMAT_NODE, &subProp);
+    // Defer subtitle download until the user explicitly toggles CC so WebVTT
+    // fetching never delays initial video playback.
+    m_pendingSubtitleUrl = subtitleUrl;
+    m_subtitleAdded = false;
+    if (m_subtitlesEnabled) {
+        m_subtitlesEnabled = false;
+        emit subtitlesEnabledChanged();
+    }
+    int subVis = 0;
+    mpv_set_property_async(m_mpv, 0, "sub-visibility", MPV_FORMAT_FLAG, &subVis);
 
     const QByteArray v = videoUrl.toUtf8();
     const char *args[] = {"loadfile", v.constData(), "replace", nullptr};
@@ -294,6 +293,12 @@ void MpvItem::toggleSubtitles() {
     if (!m_mpv)
         return;
     m_subtitlesEnabled = !m_subtitlesEnabled;
+    if (m_subtitlesEnabled && !m_subtitleAdded && !m_pendingSubtitleUrl.isEmpty()) {
+        const QByteArray sub = m_pendingSubtitleUrl.toUtf8();
+        const char *args[] = {"sub-add", sub.constData(), "select", nullptr};
+        mpv_command_async(m_mpv, 0, args);
+        m_subtitleAdded = true;
+    }
     int flag = m_subtitlesEnabled ? 1 : 0;
     mpv_set_property_async(m_mpv, 0, "sub-visibility", MPV_FORMAT_FLAG, &flag);
     emit subtitlesEnabledChanged();

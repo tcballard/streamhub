@@ -166,13 +166,24 @@ QString InnerTube::extractVideoId(const QString &urlOrId) {
     return {};
 }
 
-QByteArray InnerTube::buildPlayerPayload(const QString &videoId) {
+QString InnerTube::extractVisitorData(const QByteArray &swJsData) {
+    static const QRegularExpression re(QStringLiteral("\"(Cg[A-Za-z0-9_%-]{20,})\""));
+    const auto m = re.match(QString::fromUtf8(swJsData));
+    return m.hasMatch() ? m.captured(1) : QString();
+}
+
+QByteArray InnerTube::buildPlayerPayload(const QString &videoId, const QString &visitorData) {
     QJsonObject client;
-    client.insert("clientName", "ANDROID_VR");
-    client.insert("clientVersion", "1.60.19");
-    client.insert("androidSdkVersion", 32);
+    client.insert("clientName", "VISIONOS");
+    client.insert("clientVersion", "1.02");
+    client.insert("deviceMake", "Apple");
+    client.insert("deviceModel", "RealityDevice17,1");
+    client.insert("userAgent", QString::fromLatin1(kVisionOsUserAgent));
+    client.insert("osName", "visionOS");
+    client.insert("osVersion", "26.5.23O471");
     client.insert("hl", "en");
-    client.insert("gl", "US");
+    if (!visitorData.isEmpty())
+        client.insert("visitorData", visitorData);
 
     QJsonObject context;
     context.insert("client", client);
@@ -319,6 +330,122 @@ ResolvedStream InnerTube::parsePlayerJson(const QByteArray &json, int maxHeight)
         }
     }
 
+    return out;
+}
+
+ResolvedStream InnerTube::parseHlsManifest(const QByteArray &m3u8, int maxHeight,
+                                           const QString &captionUrl) {
+    ResolvedStream out;
+    out.captionUrl = captionUrl;
+
+    const QString text = QString::fromUtf8(m3u8);
+    const QStringList lines = text.split('\n');
+
+    static const QRegularExpression resRe(QStringLiteral("RESOLUTION=\\d+x(\\d+)"));
+    static const QRegularExpression bwRe(QStringLiteral("BANDWIDTH=(\\d+)"));
+    static const QRegularExpression codecsRe(QStringLiteral("CODECS=\"([^\"]+)\""));
+    static const QRegularExpression audioGrpRe(QStringLiteral("AUDIO=\"([^\"]+)\""));
+    static const QRegularExpression groupIdRe(QStringLiteral("GROUP-ID=\"([^\"]+)\""));
+    static const QRegularExpression uriRe(QStringLiteral("URI=\"([^\"]+)\""));
+
+    int bestH = -1;
+    int bestBw = -1;
+    bool bestAvc = false;
+    QString selectedAudioGroup;
+    QSet<int> heights;
+
+    for (int i = 0; i < lines.size(); ++i) {
+        const QString line = lines[i].trimmed();
+        if (!line.startsWith("#EXT-X-STREAM-INF:"))
+            continue;
+        if (i + 1 >= lines.size())
+            break;
+        const QString url = lines[i + 1].trimmed();
+        if (url.isEmpty() || url.startsWith('#'))
+            continue;
+
+        const auto rm = resRe.match(line);
+        const int h = rm.hasMatch() ? rm.captured(1).toInt() : 0;
+        if (h <= 0)
+            continue;
+        if (h == 1080 || h == 720 || h == 480 || h == 360)
+            heights.insert(h);
+        if (h > maxHeight)
+            continue;
+
+        const auto bm = bwRe.match(line);
+        const int bw = bm.hasMatch() ? bm.captured(1).toInt() : 0;
+        const auto cm = codecsRe.match(line);
+        const bool isAvc = cm.hasMatch() && cm.captured(1).contains("avc1", Qt::CaseInsensitive);
+
+        const bool better = (h > bestH)
+                            || (h == bestH && isAvc && !bestAvc)
+                            || (h == bestH && isAvc == bestAvc && bw > bestBw);
+        if (better) {
+            bestH = h;
+            bestBw = bw;
+            bestAvc = isAvc;
+            out.videoUrl = url;
+            out.selectedHeight = h;
+            const auto am = audioGrpRe.match(line);
+            selectedAudioGroup = am.hasMatch() ? am.captured(1) : QString();
+        }
+    }
+
+    // Fallback if every variant exceeded maxHeight: pick lowest available.
+    if (out.videoUrl.isEmpty()) {
+        int lowestH = 99999;
+        for (int i = 0; i < lines.size(); ++i) {
+            const QString line = lines[i].trimmed();
+            if (!line.startsWith("#EXT-X-STREAM-INF:") || i + 1 >= lines.size())
+                continue;
+            const QString url = lines[i + 1].trimmed();
+            if (url.isEmpty() || url.startsWith('#'))
+                continue;
+            const auto rm = resRe.match(line);
+            const int h = rm.hasMatch() ? rm.captured(1).toInt() : 0;
+            if (h > 0 && h < lowestH) {
+                lowestH = h;
+                out.videoUrl = url;
+                out.selectedHeight = h;
+                const auto am = audioGrpRe.match(line);
+                selectedAudioGroup = am.hasMatch() ? am.captured(1) : QString();
+            }
+        }
+    }
+
+    // Match the default (or English, or first) audio playlist for the selected video variant.
+    QString fallbackAudio;
+    QString englishAudio;
+    for (const QString &rawLine : lines) {
+        const QString line = rawLine.trimmed();
+        if (!line.startsWith("#EXT-X-MEDIA:") || !line.contains("TYPE=AUDIO"))
+            continue;
+        const auto gm = groupIdRe.match(line);
+        if (!selectedAudioGroup.isEmpty() && (!gm.hasMatch() || gm.captured(1) != selectedAudioGroup))
+            continue;
+        const auto um = uriRe.match(line);
+        if (!um.hasMatch())
+            continue;
+        const QString uri = um.captured(1);
+        if (line.contains("DEFAULT=YES")) {
+            out.audioUrl = uri;
+            break;
+        }
+        if (englishAudio.isEmpty() && line.contains("LANGUAGE=\"en"))
+            englishAudio = uri;
+        if (fallbackAudio.isEmpty())
+            fallbackAudio = uri;
+    }
+    if (out.audioUrl.isEmpty())
+        out.audioUrl = !englishAudio.isEmpty() ? englishAudio : fallbackAudio;
+
+    QList<int> sortedHeights = heights.values();
+    std::sort(sortedHeights.begin(), sortedHeights.end(), std::greater<int>());
+    out.availableHeights = sortedHeights;
+
+    if (out.videoUrl.isEmpty())
+        out.error = QStringLiteral("No playable HLS variants found");
     return out;
 }
 

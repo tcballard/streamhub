@@ -20,10 +20,17 @@ struct ResolvedStream {
 
 class InnerTube {
 public:
+    static constexpr const char *kVisionOsUserAgent =
+        "Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 "
+        "(KHTML, like Gecko) Version/26.0 Safari/605.1.15";
+
     static QString extractVideoId(const QString &urlOrId);
-    static QByteArray buildPlayerPayload(const QString &videoId);
+    static QString extractVisitorData(const QByteArray &swJsData);
+    static QByteArray buildPlayerPayload(const QString &videoId, const QString &visitorData = {});
     static QByteArray buildBrowsePayload(const QString &browseId);
     static QByteArray buildSearchPayload(const QString &query);
     static ResolvedStream parsePlayerJson(const QByteArray &json, int maxHeight);
+    static ResolvedStream parseHlsManifest(const QByteArray &m3u8, int maxHeight,
+                                           const QString &captionUrl = {});
     static QVariantList parseBrowseJson(const QByteArray &json, int limit = 20);
 };

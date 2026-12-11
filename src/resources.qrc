@@ -9,6 +9,19 @@
         <file alias="icons/disney.svg">../share/icons/disney.svg</file>
         <file alias="icons/max.svg">../share/icons/max.svg</file>
         <file alias="icons/iplayer.svg">../share/icons/iplayer.svg</file>
+        <file alias="icons/ui/play.svg">../share/icons/ui/play.svg</file>
+        <file alias="icons/ui/pause.svg">../share/icons/ui/pause.svg</file>
+        <file alias="icons/ui/prev.svg">../share/icons/ui/prev.svg</file>
+        <file alias="icons/ui/next.svg">../share/icons/ui/next.svg</file>
+        <file alias="icons/ui/rewind10.svg">../share/icons/ui/rewind10.svg</file>
+        <file alias="icons/ui/forward10.svg">../share/icons/ui/forward10.svg</file>
+        <file alias="icons/ui/vol-high.svg">../share/icons/ui/vol-high.svg</file>
+        <file alias="icons/ui/vol-mute.svg">../share/icons/ui/vol-mute.svg</file>
+        <file alias="icons/ui/fullscreen.svg">../share/icons/ui/fullscreen.svg</file>
+        <file alias="icons/ui/windowed.svg">../share/icons/ui/windowed.svg</file>
+        <file alias="icons/ui/back.svg">../share/icons/ui/back.svg</file>
+        <file alias="icons/ui/search.svg">../share/icons/ui/search.svg</file>
+        <file alias="icons/ui/sliders.svg">../share/icons/ui/sliders.svg</file>
         <file alias="i18n/en.json">i18n/en.json</file>
         <file alias="i18n/da.json">i18n/da.json</file>
     </qresource>
