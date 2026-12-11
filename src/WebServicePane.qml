@@ -32,8 +32,11 @@ Item {
             if (loadRequest.status === WebEngineView.LoadSucceededStatus) {
                 webView.runJavaScript(
                     "(() => { if (document.getElementById('streamhub-css')) return;"
-                    + "const s = document.createElement('style'); s.id = 'streamhub-css';"
-                    + "s.textContent = '::-webkit-scrollbar{display:none!important;width:0!important;height:0!important;}*{scrollbar-width:none!important;}';"
+                    + "let css = '::-webkit-scrollbar{display:none!important;width:0!important;height:0!important;}*{scrollbar-width:none!important;}';"
+                    + "if (location.hostname.endsWith('bbc.co.uk') && location.pathname.startsWith('/iplayer')) {"
+                    + "  css += '#orbit-header,#orb-banner,#orb-footer,.orbit-footer{display:none!important;}';"
+                    + "}"
+                    + "const s = document.createElement('style'); s.id = 'streamhub-css'; s.textContent = css;"
                     + "document.head && document.head.appendChild(s); })();"
                 )
             }
