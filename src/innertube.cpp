@@ -137,6 +137,22 @@ QByteArray InnerTube::buildBrowsePayload(const QString &browseId) {
     return QJsonDocument(root).toJson(QJsonDocument::Compact);
 }
 
+QByteArray InnerTube::buildSearchPayload(const QString &query) {
+    QJsonObject client;
+    client.insert("clientName", "WEB");
+    client.insert("clientVersion", "2.20250101.00.00");
+    client.insert("hl", "en");
+    client.insert("gl", "US");
+
+    QJsonObject context;
+    context.insert("client", client);
+
+    QJsonObject root;
+    root.insert("query", query);
+    root.insert("context", context);
+    return QJsonDocument(root).toJson(QJsonDocument::Compact);
+}
+
 ResolvedStream InnerTube::parsePlayerJson(const QByteArray &json, int maxHeight) {
     ResolvedStream out;
     const QJsonDocument doc = QJsonDocument::fromJson(json);

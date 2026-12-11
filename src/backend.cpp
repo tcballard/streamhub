@@ -266,18 +266,14 @@ void Backend::startFastSearch(const QString &query, const QString &cacheKey) {
     emit searchingChanged();
     setStatus(tr("Loading %1...").arg(query));
 
-    QUrl url("https://www.youtube.com/results");
-    QUrlQuery q;
-    q.addQueryItem("search_query", query);
-    url.setQuery(q);
-
-    QNetworkRequest req(url);
+    QNetworkRequest req(QUrl("https://www.youtube.com/youtubei/v1/search?prettyPrint=false"));
+    req.setHeader(QNetworkRequest::ContentTypeHeader, "application/json");
     req.setRawHeader("User-Agent",
                      "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36");
+    req.setRawHeader("Origin", "https://www.youtube.com");
     req.setRawHeader("Accept-Language", "en-US,en;q=0.9");
-    req.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
 
-    m_searchReply = m_nam->get(req);
+    m_searchReply = m_nam->post(req, InnerTube::buildSearchPayload(query));
     connect(m_searchReply, &QNetworkReply::finished, this, [this, query] {
         QNetworkReply *reply = m_searchReply;
         m_searchReply = nullptr;
@@ -289,9 +285,22 @@ void Backend::startFastSearch(const QString &query, const QString &cacheKey) {
         const bool ok = (reply->error() == QNetworkReply::NoError);
         reply->deleteLater();
 
-        if (!ok || !parseYouTubeHtml(body, query)) {
+        if (!ok) {
             setStatus(tr("YouTube search failed"));
+            return;
         }
+        const QVariantList list = InnerTube::parseBrowseJson(body, 20);
+        if (list.isEmpty()) {
+            setStatus(tr("No videos found for \"%1\"").arg(query));
+            return;
+        }
+        m_results = list;
+        if (!m_pendingCacheKey.isEmpty()) {
+            m_feedCache.insert(m_pendingCacheKey, list);
+            saveFeedCache();
+        }
+        emit resultsChanged();
+        setStatus(tr("%Ln videos found", "", m_results.size()));
     });
 }
 
