@@ -235,6 +235,22 @@ private slots:
         const ResolvedStream r1080 = InnerTube::parsePlayerJson(samplePlayer, 1080);
         QCOMPARE(r1080.videoUrl, QString("https://example.invalid/v1080"));
         QVERIFY(CookieReader::makeSapisidHash("testsid", 1700000000).startsWith("SAPISIDHASH 1700000000_"));
+
+        // 2025/2026 YouTube Home lockupViewModel parser.
+        const QByteArray sampleLockup =
+            "{\"lockupViewModel\":{\"contentId\":\"1-qrTfUTAC4\",\"contentType\":\"LOCKUP_CONTENT_TYPE_VIDEO\","
+            "\"contentImage\":{\"thumbnailViewModel\":{\"overlays\":[{\"thumbnailBottomOverlayViewModel\":{"
+            "\"badges\":[{\"thumbnailBadgeViewModel\":{\"text\":\"11:18\"}}]}}]}},"
+            "\"metadata\":{\"lockupMetadataViewModel\":{\"title\":{\"content\":\"Home Feed Video\"},"
+            "\"metadata\":{\"contentMetadataViewModel\":{\"metadataRows\":["
+            "{\"metadataParts\":[{\"text\":{\"content\":\"My Channel\"}}]},"
+            "{\"metadataParts\":[{\"text\":{\"content\":\"250K views\"}}]}]}}}}}}";
+        const QVariantList homeList = InnerTube::parseBrowseJson(sampleLockup, 10);
+        QCOMPARE(homeList.size(), 1);
+        QCOMPARE(homeList.first().toMap().value("title").toString(), QString("Home Feed Video"));
+        QCOMPARE(homeList.first().toMap().value("channel").toString(), QString("My Channel"));
+        QCOMPARE(homeList.first().toMap().value("duration").toString(), QString("11:18"));
+        QCOMPARE(homeList.first().toMap().value("views").toString(), QString("250K views"));
     }
 
     void playAndStopPlaybackUpdateState() {

@@ -40,6 +40,67 @@ void collectVideoRenderers(const QJsonValue &val, QVariantList &out, int limit) 
         return;
 
     const QJsonObject obj = val.toObject();
+
+    // 2025/2026 YouTube Home / Subscriptions feed uses lockupViewModel.
+    if (obj.contains("lockupViewModel")) {
+        const QJsonObject lm = obj.value("lockupViewModel").toObject();
+        const QString id = lm.value("contentId").toString();
+        const QString ctype = lm.value("contentType").toString();
+        if (!id.isEmpty() && (ctype.isEmpty() || ctype == "LOCKUP_CONTENT_TYPE_VIDEO")) {
+            const QJsonObject meta = lm.value("metadata").toObject().value("lockupMetadataViewModel").toObject();
+            const QString title = meta.value("title").toObject().value("content").toString();
+
+            QString channel;
+            QString views;
+            const QJsonArray rows = meta.value("metadata").toObject()
+                                        .value("contentMetadataViewModel").toObject()
+                                        .value("metadataRows").toArray();
+            if (rows.size() >= 1) {
+                const QJsonArray parts = rows[0].toObject().value("metadataParts").toArray();
+                if (!parts.isEmpty())
+                    channel = parts[0].toObject().value("text").toObject().value("content").toString();
+            }
+            if (rows.size() >= 2) {
+                const QJsonArray parts = rows[1].toObject().value("metadataParts").toArray();
+                if (!parts.isEmpty())
+                    views = parts[0].toObject().value("text").toObject().value("content").toString();
+            }
+
+            QString duration;
+            const QJsonArray overlays = lm.value("contentImage").toObject()
+                                            .value("thumbnailViewModel").toObject()
+                                            .value("overlays").toArray();
+            for (const QJsonValue &ov : overlays) {
+                const QJsonArray badges = ov.toObject()
+                                              .value("thumbnailBottomOverlayViewModel").toObject()
+                                              .value("badges").toArray();
+                for (const QJsonValue &bv : badges) {
+                    const QString t = bv.toObject().value("thumbnailBadgeViewModel").toObject().value("text").toString();
+                    if (!t.isEmpty()) {
+                        duration = t;
+                        break;
+                    }
+                }
+                if (!duration.isEmpty())
+                    break;
+            }
+            if (duration.isEmpty())
+                duration = QStringLiteral("LIVE");
+
+            QVariantMap item;
+            item.insert("id", id);
+            item.insert("title", title.isEmpty() ? QStringLiteral("Untitled") : title);
+            item.insert("channel", channel);
+            item.insert("duration", duration);
+            item.insert("views", views);
+            item.insert("thumbnail", QString("https://i.ytimg.com/vi/%1/mqdefault.jpg").arg(id));
+            item.insert("heroThumbnail", QString("https://i.ytimg.com/vi/%1/hqdefault.jpg").arg(id));
+            item.insert("url", QString("https://www.youtube.com/watch?v=%1").arg(id));
+            out.append(item);
+            return;
+        }
+    }
+
     for (const char *key : {"videoRenderer", "gridVideoRenderer", "playlistVideoRenderer", "compactVideoRenderer"}) {
         if (obj.contains(key)) {
             const QJsonObject vr = obj.value(key).toObject();
