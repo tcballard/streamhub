@@ -59,7 +59,7 @@ public:
     bool canRaise() const { return false; }
     bool hasTrackList() const { return false; }
     QString identity() const { return QStringLiteral("Stream"); }
-    QString desktopEntry() const { return QStringLiteral("stream"); }
+    QString desktopEntry() const { return QStringLiteral("omastream"); }
     QStringList supportedUriSchemes() const { return {"http", "https"}; }
     QStringList supportedMimeTypes() const { return {"video/mp4", "video/webm"}; }
 

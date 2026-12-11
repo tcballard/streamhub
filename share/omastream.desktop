@@ -2,8 +2,8 @@
 Type=Application
 Name=Stream
 Comment=Fast, theme-native streaming hub for Omarchy desktop and TV
-Exec=stream %f
-Icon=stream
+Exec=omastream %f
+Icon=omastream
 Terminal=false
 Categories=AudioVideo;Video;Player;
-StartupWMClass=stream
+StartupWMClass=omastream

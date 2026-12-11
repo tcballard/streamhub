@@ -74,7 +74,7 @@ void configureWebEngineEnvironment() {
 #endif
 
 QByteArray renderThemedIconSvg(const Theme &theme) {
-    QFile tmpl(":/stream.svg");
+    QFile tmpl(":/omastream.svg");
     if (!tmpl.open(QIODevice::ReadOnly))
         return {};
     QString svg = QString::fromUtf8(tmpl.readAll());
@@ -89,7 +89,7 @@ void syncThemedIcon(QGuiApplication &app, const Theme &theme) {
         return;
 
     const QString iconPath = QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation)
-                             + "/icons/hicolor/scalable/apps/stream.svg";
+                             + "/icons/hicolor/scalable/apps/omastream.svg";
     if (QDir().mkpath(QFileInfo(iconPath).absolutePath())) {
         QFile out(iconPath);
         if (out.open(QIODevice::WriteOnly | QIODevice::Truncate))
@@ -137,16 +137,16 @@ int main(int argc, char *argv[]) {
 
     QGuiApplication app(argc, argv);
     std::setlocale(LC_NUMERIC, "C");
-    app.setApplicationName("stream");
+    app.setApplicationName("omastream");
     app.setApplicationVersion("0.1.0");
 
     qmlRegisterType<MpvItem>("OmarchyStreaming", 1, 0, "MpvItem");
 
-    // Matches the window to stream.desktop, so the compositor (Wayland app_id)
+    // Matches the window to omastream.desktop, so the compositor (Wayland app_id)
     // and the launcher pick up the installed icon. The compiled-in copy covers
     // a run from build/, and needs qt6-svg's icon engine.
-    app.setDesktopFileName("stream");
-    app.setWindowIcon(QIcon::fromTheme("stream", QIcon(":/stream.svg")));
+    app.setDesktopFileName("omastream");
+    app.setWindowIcon(QIcon::fromTheme("omastream", QIcon(":/omastream.svg")));
 
     QQuickStyle::setStyle("Material");
 
