@@ -1,0 +1,26 @@
+#!/bin/bash
+# Compare decoder availability only. Emulated wall time is not device speed.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+sdk=${ORCHARD_SDK:-$HOME/.cache/orchard/sdk/j42d}
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+decode() {
+    timeout -k 3 65 env HOME="$tmp" XDG_CONFIG_HOME="$tmp" XDG_CACHE_HOME="$tmp" QEMU_CPU=cortex-a57 \
+        qemu-aarch64-static -L "$sdk" -E LD_BIND_NOW=1 \
+        -E LD_LIBRARY_PATH=/usr/lib:/usr/lib/libproxy:/usr/lib/pulseaudio build/arm/arm_decode "$1" "$2"
+}
+for enc in libx264 libvpx-vp9 libaom-av1; do
+    args=()
+    case $enc in
+        libx264) args=(-preset veryfast);;
+        libvpx-vp9) args=(-deadline realtime -cpu-used 8);;
+        libaom-av1) args=(-cpu-used 8 -usage realtime);;
+    esac
+    for size in 640x360 1280x720; do
+        echo "$enc $size"
+        timeout -k 2 60 ffmpeg -nostdin -v error -f lavfi -i "testsrc2=size=$size:rate=30" -frames:v 45 \
+            -c:v "$enc" -threads 3 "${args[@]}" -y "$tmp/clip.mkv"
+        decode "$tmp/clip.mkv" "${size#*x}"
+    done
+done

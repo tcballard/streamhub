@@ -1,0 +1,97 @@
+#!/usr/bin/env python3
+"""Install provider launchers on the pinned, USB-rooted j42d.
+
+Run after the paired StreamHub update. This tool never changes the receiver,
+device services, data partitions, shell configuration or pairing files.
+"""
+import argparse
+import hashlib
+import io
+from pathlib import Path
+import re
+import runpy
+import shlex
+import subprocess as sp
+import sys
+import tarfile
+import tempfile
+
+ROOT = Path(__file__).resolve().parents[1]
+PIN = ROOT.parent/'orchard-dev/streamhub-tv'
+REMOTE = r'''
+import hashlib, io, pathlib, subprocess, sys, tarfile, tempfile
+data = sys.stdin.buffer.read(size + 1)
+if len(data) != size or hashlib.sha256(data).hexdigest() != expected:
+    sys.exit("Provider archive checksum mismatch")
+with tempfile.TemporaryDirectory() as tmp:
+    with tarfile.open(fileobj=io.BytesIO(data), mode="r:gz") as package:
+        if not all(member.isfile() for member in package):
+            sys.exit("Unexpected archive contents")
+        package.extractall(tmp, filter="data")
+    subprocess.run(["sha256sum","--quiet","-c","SHA256SUMS"], check=True, cwd=tmp)
+    subprocess.run(["python3","-IB","provider-apps",*command], check=True, cwd=tmp)
+'''
+
+
+def payload(build, providers=(), all_providers=False):
+    with tempfile.TemporaryDirectory() as td:
+        stage = Path(td)/'launchers'
+        installer = ROOT/'bin/provider-apps'
+        if build is None:
+            # Rollback restores the plan on the verified TV. It needs no
+            # replacement programs, even after cleaning the host checkout.
+            stage.mkdir(mode=0o700)
+            program = installer.read_bytes()
+            (stage/'provider-apps').write_bytes(program)
+            (stage/'SHA256SUMS').write_text(hashlib.sha256(program).hexdigest() + '  provider-apps\n')
+        else:
+            extras = ['--all-providers'] if all_providers else [arg for name in providers for arg in ('--also', name)]
+            sp.run([installer,'stage','--build',build,'--out',stage,*extras],
+                   stdout=sp.DEVNULL, check=True, timeout=12)
+        buf = io.BytesIO()
+        with tarfile.open(fileobj=buf, mode='w:gz', compresslevel=3) as archive:
+            for path in sorted(stage.rglob('*')):
+                if path.is_file():
+                    archive.add(path, arcname=path.relative_to(stage).as_posix())
+        return buf.getvalue()
+
+
+def remote_command(verified, data, operation, backup):
+    action = ['install','--launchers-only']
+    if operation == 'rollback':
+        if not re.fullmatch('update-[a-z0-9_]{8}',backup or ''):
+            sys.exit('Expected a provider rollback ID')
+        action = ['rollback',backup]
+    elif backup or operation != 'install':
+        sys.exit('Invalid provider operation')
+    code = f'size={len(data)}\nexpected={hashlib.sha256(data).hexdigest()!r}\ncommand={action!r}\n' + REMOTE
+    return verified('timeout -k 4 70 python3 -IB -c ' + shlex.quote(code))
+
+
+def main():
+    cli = argparse.ArgumentParser(description=__doc__)
+    cli.add_argument('action',choices=('install','rollback'))
+    cli.add_argument('id',nargs='?')
+    cli.add_argument('--also', action='append', choices=sorted(runpy.run_path(str(ROOT/'bin/provider-apps'))['OPTIONAL']),
+                     default=[], help='include an additional shortcut in the app drawer')
+    cli.add_argument('--all-providers', action='store_true', help='include all built-in web shortcuts')
+    args = cli.parse_args()
+    if args.action == 'rollback' and (args.also or args.all_providers):
+        cli.error('rollback uses the saved provider list')
+    if args.action == 'install' and args.id:
+        cli.error('install does not take a rollback ID')
+    # The shared verifier checks USB identity, pinned SSH host key, board
+    # and the live NBD root. Never switch to an unpinned SSH transport.
+    tv = runpy.run_path(str(PIN))
+    tv['verified_command'](':')
+    build = None
+    if args.action == 'install':
+        build = ROOT/'build/arm'
+        tv['verify_programs']((build/'streamhub-wpe').read_bytes(),(build/'streamhub').read_bytes())
+    data = payload(build, args.also, args.all_providers)
+    cmd = remote_command(tv['verified_command'],data,args.action,args.id)
+    return sp.run(cmd,input=data,timeout=90).returncode
+
+
+if __name__ == '__main__':
+    sys.exit(main())

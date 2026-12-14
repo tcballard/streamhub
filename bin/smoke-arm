@@ -1,0 +1,93 @@
+#!/bin/bash
+# Run the bundle against target libraries with eager symbol binding. This also
+# checks libmpv's absolute DT_NEEDED path to /usr/lib/libmujs.so in the SDK.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+sdk=${ORCHARD_SDK:-$HOME/.cache/orchard/sdk/j42d}
+makase=${MAKASE_BINARY:-../makase/target/aarch64-unknown-linux-gnu/release/makase}
+clips=${ORCHARD_FIXTURES:-$HOME/.local/state/orch-dev}
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+export HOME=$tmp XDG_CONFIG_HOME=$tmp/config XDG_DATA_HOME=$tmp/data XDG_STATE_HOME=$tmp/state XDG_CACHE_HOME=$tmp/cache XDG_RUNTIME_DIR=$tmp
+export QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software QT_PLUGIN_PATH=$sdk/usr/lib/qt6/plugins QML_IMPORT_PATH=$sdk/usr/lib/qt6/qml
+# Use an ARMv8.0 CPU by default. QEMU's max CPU hides newer ISA requirements.
+export QEMU_CPU=${QEMU_CPU:-cortex-a57}
+arm() {
+    timeout -k 2 45 qemu-aarch64-static -L "$sdk" -E LD_BIND_NOW=1 \
+        -E LD_LIBRARY_PATH=/usr/lib:/usr/lib/libproxy:/usr/lib/pulseaudio "$@"
+}
+arm "$makase" mode list
+arm "$makase" mode show tv >"$tmp/builtin.json"
+grep -q '"program": "streamhub"' "$tmp/builtin.json"
+if [[ -n ${ORCHARD_TV_MODES:-} ]]; then
+    mkdir -p "$XDG_CONFIG_HOME/makase"
+    cp "$ORCHARD_TV_MODES" "$XDG_CONFIG_HOME/makase/modes.json"
+    for mode in tv desktop focus; do
+        arm "$makase" mode show "$mode" >"$tmp/$mode.json"
+        python3 - "$ORCHARD_TV_MODES" "$tmp/$mode.json" "$mode" <<'PY'
+import json, sys
+with open(sys.argv[1]) as expected, open(sys.argv[2]) as actual:
+    if json.load(expected)[sys.argv[3]] != json.load(actual):
+        sys.exit("Unexpected TV mode plan")
+PY
+    done
+fi
+arm build/arm/streamhub-wpe --help
+arm build/arm/streamhub-wpe --list-providers >"$tmp/providers"
+grep -Fqx $'iplayer\torg.omarchy.streamhub-iplayer\tBBC iPlayer' "$tmp/providers"
+[[ $(wc -l <"$tmp/providers") == 11 ]]
+arm build/arm/streamhub-youtube --help | grep -Fq -- '--youtube'
+arm -E LD_TRACE_LOADED_OBJECTS=1 build/arm/streamhub-open >"$tmp/launcher-deps"
+grep -q 'libgio-2.0' "$tmp/launcher-deps"
+if grep -Ei 'not found|libQt6|libmpv|libWPE|libwebkit' "$tmp/launcher-deps"; then
+    echo 'Unexpected dependency in the provider launcher' >&2
+    exit 1
+fi
+arm -E LD_TRACE_LOADED_OBJECTS=1 build/arm/streamhub-siri-remote >"$tmp/deps"
+if grep -F 'not found' "$tmp/deps"; then exit 1; fi
+arm build/arm/streamhub-siri-remote --help >"$tmp/remote" 2>&1
+grep -Fq -- '--tv' "$tmp/remote"
+for flag in --superwhisper-local --superwhisper; do
+    result=0
+    arm build/arm/streamhub-siri-remote --tv "$flag" >"$tmp/remote" 2>&1 || result=$?
+    [[ $result == 2 ]]
+    grep -Fq 'TV profile disables voice actions' "$tmp/remote"
+done
+export QEMU_LD_PREFIX=$sdk
+export TEST_QEMU TEST_ARM
+TEST_QEMU=$(command -v qemu-aarch64-static)
+TEST_ARM=$PWD/build/arm/dictation_tests
+cat >"$tmp/voice-stub" <<'EOF'
+#!/bin/sh
+unset LD_LIBRARY_PATH
+exec "$TEST_QEMU" "$TEST_ARM" "$@"
+EOF
+chmod 700 "$tmp/voice-stub"
+if ! STREAMHUB_TEST_EMULATOR="$tmp/voice-stub" arm build/arm/dictation_tests 2>"$tmp/voice.log"; then
+    cat "$tmp/voice.log" >&2
+    exit 1
+fi
+for h in 480 720 1080; do arm build/arm/arm_decode "$clips/$h.mp4" "$h"; done
+if [[ -n ${ORCHARD_TV_COLORS:-} ]]; then
+    mkdir -p "$tmp/.local/state/omarchy/current/theme"
+    cp -- "$ORCHARD_TV_COLORS" "$tmp/.local/state/omarchy/current/theme/colors.toml"
+fi
+OMARCHY_LOOK_SCREENSHOT="$tmp/ui.png" OMARCHY_LOOK_SIZE=1280x720 STREAMHUB_FORM_FACTOR=tv arm build/arm/streamhub --tv
+test -s "$tmp/ui.png"
+if [[ -n "${ARM_SCREENSHOT:-}" ]]; then cp "$tmp/ui.png" "$ARM_SCREENSHOT"; fi
+for pair in phone:375x667 tablet:768x1024 tv:1280x720; do
+    form=${pair%:*}
+    size=${pair#*:}
+    STREAMHUB_FORM_FACTOR=$form OMARCHY_LOOK_SIZE=$size OMARCHY_LOOK_SCREENSHOT="$tmp/$form.png" OMARCHY_LOOK_DELAY_MS=60 \
+        arm build/arm/streamhub-youtube
+    python3 - "$tmp/$form.png" "$size" <<'PYOFF'
+import struct, sys
+with open(sys.argv[1], "rb") as image:
+    frame = image.read(24)
+assert frame[:8] == b"\x89PNG\r\n\x1a\n"
+assert struct.unpack(">II", frame[16:]) == tuple(map(int, sys.argv[2].split("x")))
+PYOFF
+    if [[ -n "${ARM_SCREENSHOT:-}" ]]; then cp "$tmp/$form.png" "${ARM_SCREENSHOT%.png}-youtube-$form.png"; fi
+done
+echo 'ARM64 provider identity and phone, tablet and TV size checks passed'
+echo 'ARM64 offline launch, mode, voice and decode checks passed'

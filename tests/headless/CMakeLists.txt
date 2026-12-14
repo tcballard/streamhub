@@ -1,0 +1,8 @@
+cmake_minimum_required(VERSION 3.21)
+project(streamhub_headless LANGUAGES CXX)
+find_package(Qt6 REQUIRED COMPONENTS Gui GuiPrivate)
+find_package(OpenGL REQUIRED COMPONENTS EGL)
+set(CMAKE_AUTOMOC ON)
+add_library(tvtest MODULE tvtest.cpp)
+target_link_libraries(tvtest PRIVATE Qt6::GuiPrivate OpenGL::EGL)
+set_target_properties(tvtest PROPERTIES LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/platforms")

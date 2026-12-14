@@ -6,28 +6,67 @@ import OmarchyStreaming 1.0
 
 ApplicationWindow {
     id: win
-    width: 1280
-    height: 760
-    minimumWidth: 360
-    minimumHeight: 420
+    // Set the initial size from a constant. Rebinding it to the current
+    // provider would undo the user's resize or compositor tile on switch.
+    width: backend.formFactor === "phone" ? 375 : backend.formFactor === "tablet" ? 768 : 1280
+    height: backend.formFactor === "phone" ? 667 : backend.formFactor === "tablet" ? 1024 : 760
+    minimumWidth: standalone || backend.formFactor === "phone" ? 280 : 360
+    minimumHeight: standalone || backend.formFactor === "phone" ? 240 : 420
     visible: true
     visibility: backend.tvMode ? Window.FullScreen : Window.AutomaticVisibility
-    title: "StreamHub"
+    readonly property bool standalone: backend.youtubeMode
+    readonly property bool touchMode: !backend.tvMode && (backend.formFactor === "phone" || backend.formFactor === "tablet" || width < 890)
+    title: standalone ? "YouTube" : "StreamHub"
     color: theme.background
 
+    font.family: backend.tvMode ? "monospace" : Qt.application.font.family
     Material.theme: theme.light ? Material.Light : Material.Dark
     Material.accent: theme.accent
     Material.background: theme.background
     Material.foreground: theme.foreground
 
+    readonly property int focusBorder: backend.tvMode ? 3 : 2
+    readonly property bool hasResults: backend.results.length > 0
+    readonly property bool tvEmpty: backend.tvMode && !hasResults
+    // The result already includes the title and playback action. Leave room
+    // for a complete focused row below Continue Watching on short displays.
+    readonly property bool tvGrid: backend.tvMode && hasResults
+    onTvGridChanged: if (tvGrid && focusZone === "hero") focusZone = "grid"
+    function openSearch() {
+        if (!searchField) return
+        if (backend.tvMode) {
+            tvSearch.query = searchField.text
+            tvSearch.open()
+        } else {
+            searchField.forceActiveFocus()
+            searchField.selectAll()
+        }
+    }
     readonly property bool rightToLeft: Qt.application.layoutDirection === Qt.RightToLeft
-    readonly property bool compact: win.width < 640 || backend.formFactor === "phone"
-    readonly property bool typing: searchField.activeFocus || backend.activeWebUrl.length > 0 || servicesModal.opened || controlCenter.opened
-    property string focusZone: "grid"
+    readonly property bool compact: !backend.tvMode && (win.width < 640 || backend.formFactor === "phone")
+    readonly property bool typing: transport.opened || help.visible || tvSearch.visible || (searchField && searchField.activeFocus) || backend.activeWebUrl.length > 0 || servicesModal.visible || controlCenter.visible
+    property string focusZone: (standalone || backend.tvMode) && !hasResults ? "hero" : "grid"
+    property string railReturn: "grid"
+    function enterRail() {
+        railReturn = focusZone
+        focusZone = "rail"
+    }
     property int railIndex: 0
     property int catIndex: 0
     property int historyIndex: 0
-    property int selectedIndex: -1
+    // Keep completed plays in the user's history, but offer only unfinished
+    // videos on the TV shelf. Preserve entries from older profiles without a duration.
+    readonly property var historyItems: (backend.tvMode || standalone) ? backend.history.filter(item =>
+        !(item.duration > 0) || (item.position >= 5 && item.position < item.duration * .95
+                                && item.duration - item.position >= 5)) : backend.history
+    onHistoryItemsChanged: {
+        if (!backend.tvMode && !standalone) return
+        const current = focusZone === "history" && backend.playing
+            ? historyItems.findIndex(item => item.url === backend.currentUrl) : -1
+        historyIndex = current >= 0 ? current : Math.max(0, Math.min(historyIndex, historyItems.length - 1))
+        if (!historyItems.length && focusZone === "history") focusZone = hasResults ? "grid" : "hero"
+    }
+    property int selectedIndex: hasResults ? 0 : -1
     property bool cursorHidden: false
     property bool osdVisible: true
     property bool webFullscreen: false
@@ -35,6 +74,9 @@ ApplicationWindow {
     property bool muted: false
     property real savedVolume: 100
     property bool resumeApplied: false
+    readonly property bool playbackFailed: backend.streamError.length > 0 || playerErrorText.length > 0
+    property bool secondaryAction: false
+    onPlaybackFailedChanged: if (playbackFailed) { secondaryAction = false; transport.dismiss() }
     property var upNextVideo: null
     property int upNextCountdown: 0
     property string hudText: ""
@@ -47,14 +89,71 @@ ApplicationWindow {
                                          ? backend.results[selectedIndex]
                                          : (backend.results.length > 0 ? backend.results[0] : null)
 
+    Binding {
+        target: backend
+        property: "searchActive"
+        value: tvSearch.opened && win.active && !backend.playing
+    }
     Connections {
         target: backend
+        function onRemoteEditing(active) {
+            tvSearch.remoteEditing = active && backend.searchActive
+        }
+        function onRemoteSearchText(value, submit) {
+            if (!backend.searchActive) return
+            tvSearch.query = value
+            tvSearch.selection = 39
+            if (submit) tvSearch.choose(39)
+        }
+        function onPlaybackNotice(message) { win.showHud(message) }
+        function onWebNotice(message) {
+            webNotice.text = message
+            noticeTimer.restart()
+        }
+        function onYoutubeModeChanged() {
+            tvSearch.close()
+            help.close()
+            nameInput.close()
+            addressInput.close()
+            tvServices.close()
+            tvControl.close()
+            win.focusZone = win.hasResults ? "grid" : "hero"
+            if (backend.activeCategory) win.catIndex = Math.max(0, win.categories.indexOf(backend.activeCategory))
+            win.railIndex = 0
+        }
+        function onActiveCategoryChanged() {
+            if (!backend.activeCategory) return
+            win.catIndex = Math.max(0, win.categories.indexOf(backend.activeCategory))
+            if (win.searchField) win.searchField.text = ""
+        }
         function onResultsChanged() {
-            win.selectedIndex = backend.results.length > 0 ? 0 : -1
-            resultsGrid.positionViewAtBeginning()
+            const previous = win.selectedUrl
+            const index = previous ? backend.results.findIndex(v => v.url === previous) : -1
+            win.selectedIndex = index >= 0 ? index : backend.results.length > 0 ? 0 : -1
+            win.selectedUrl = win.featuredVideo ? win.featuredVideo.url : ""
+            if (resultsGrid) {
+                if (index < 0) resultsGrid.positionViewAtBeginning()
+                else Qt.callLater(resultsGrid.revealSelection)
+            }
+            if ((win.tvEmpty || (win.standalone && !win.hasResults)) && win.focusZone === "grid") win.focusZone = "hero"
+            if (win.standalone && win.hasResults && win.focusZone === "hero") win.focusZone = "grid"
+        }
+        function onCurrentVideoChanged() {
+            win.hudText = ""
+            hudTimer.stop()
+            win.muted = !!playerLoader.item && playerLoader.item.volume === 0
+            const index = backend.results.findIndex(v => v.url === backend.currentUrl)
+            if (index >= 0 && win.focusZone === "grid") win.selectedIndex = index
         }
         function onPlayingChanged() {
             if (backend.playing) {
+                // A dock resume can arrive while any browse dialog has focus.
+                tvSearch.close()
+                nameInput.close()
+                addressInput.close()
+                servicesModal.close()
+                help.close()
+                controlCenter.close()
                 win.resumeApplied = false
                 win.playerErrorText = ""
                 win.upNextVideo = null
@@ -66,7 +165,7 @@ ApplicationWindow {
                 win.upNextVideo = null
                 win.upNextCountdown = 0
                 upNextTimer.stop()
-                backend.notifyPlaybackState(false, false, 0)
+                if (win.focusZone === "grid" && resultsGrid) Qt.callLater(resultsGrid.revealSelection)
             }
         }
         function onMprisPlayPause() {
@@ -93,7 +192,7 @@ ApplicationWindow {
                 stop()
                 win.upNextVideo = null
                 win.upNextCountdown = 0
-                backend.playNext()
+                if (!backend.playNext()) backend.stopPlayback()
             }
         }
     }
@@ -110,42 +209,32 @@ ApplicationWindow {
     }
 
     Timer {
-        id: progressSaveTimer
-        interval: 5000
-        repeat: true
-        running: backend.playing
-        onTriggered: {
-            if (playerLoader.item && playerLoader.item.duration > 1) {
-                backend.recordProgress(playerLoader.item.position, playerLoader.item.duration)
-            }
-        }
-    }
-
-    Timer {
         id: preResolveTimer
         interval: 400
         repeat: false
         onTriggered: {
-            if (!backend.playing && win.featuredVideo && win.featuredVideo.url) {
+            if (!backend.playing && !win.typing && win.focusZone === "grid" && win.featuredVideo && win.featuredVideo.url) {
                 backend.preResolveVideo(win.featuredVideo.url)
             }
         }
     }
 
+    property string selectedUrl: ""
     onSelectedIndexChanged: {
+        selectedUrl = selectedIndex >= 0 && selectedIndex < backend.results.length ? backend.results[selectedIndex].url : ""
         if (!backend.playing && selectedIndex >= 0)
             preResolveTimer.restart()
     }
 
     function cycleQuality() {
-        const list = backend.availableQualities
+        const list = [0].concat(backend.availableQualities.filter(h => h > 0))
         if (!list || list.length <= 1)
             return
-        let idx = list.indexOf(backend.currentQuality)
+        let idx = list.indexOf(backend.preferredQuality)
         const nextH = list[(idx + 1) % list.length]
         const pos = playerLoader.item ? playerLoader.item.position : 0
         backend.setPreferredQuality(nextH, pos)
-        win.showHud(nextH + "p")
+        win.showHud(nextH ? nextH + "p" : qsTr("Auto"))
         win.wakeOsd()
     }
 
@@ -167,29 +256,53 @@ ApplicationWindow {
     }
 
     function openControlCenter() {
-        backend.refreshControlCenter()
+        if (!win.standalone) backend.refreshControlCenter()
         controlCenter.open()
+    }
+
+    function activateHero() {
+        if (backend.searching && !win.featuredVideo) return
+        if (win.featuredVideo)
+            backend.playVideo(win.featuredVideo.url, win.featuredVideo.title,
+                              win.featuredVideo.channel, win.featuredVideo.thumbnail)
+        else if (backend.tvMode && backend.searchRetryable)
+            backend.retrySearch()
+        else if (backend.tvMode && backend.searchError.length)
+            win.openSearch()
+        else if (backend.searchError.length)
+            backend.openYouTubeWeb()
+        else
+            backend.loadCategory("Trending")
+    }
+
+    function activateService(id) {
+        if (backend.tvMode && id === "youtube") backend.openYouTubeWeb()
+        else backend.openService(id)
     }
 
     function activateFocused() {
         win.dpadUsed()
+        if (win.standalone) { browseRoot.item.activate(); return }
         if (win.focusZone === "rail") {
             if (win.railIndex >= 0 && win.railIndex < backend.services.length)
-                backend.openService(backend.services[win.railIndex].id)
+                win.activateService(backend.services[win.railIndex].id)
+            else if (backend.tvMode) {
+                if (win.railIndex === -1) win.openSearch()
+                else if (win.railIndex === backend.services.length) win.openControlCenter()
+                else if (win.railIndex === backend.services.length + 1) servicesModal.open()
+                else if (win.railIndex === backend.services.length + 2) help.open()
+            }
         } else if (win.focusZone === "categories") {
             if (win.catIndex >= 0 && win.catIndex < win.categories.length) {
+                searchField.text = ""
                 backend.loadCategory(win.categories[win.catIndex])
-                win.focusZone = "grid"
+                win.focusZone = win.hasResults ? "grid" : "hero"
             }
         } else if (win.focusZone === "hero") {
-            if (win.featuredVideo)
-                backend.playVideo(win.featuredVideo.url, win.featuredVideo.title,
-                                  win.featuredVideo.channel, win.featuredVideo.thumbnail)
-            else
-                backend.loadCategory("Trending")
+            win.activateHero()
         } else if (win.focusZone === "history") {
-            if (win.historyIndex >= 0 && win.historyIndex < backend.history.length) {
-                const h = backend.history[win.historyIndex]
+            if (win.historyIndex >= 0 && win.historyIndex < win.historyItems.length) {
+                const h = win.historyItems[win.historyIndex]
                 backend.playVideo(h.url, h.title, h.channel || "", h.thumbnail || "", h.position || 0)
             }
         } else {
@@ -204,14 +317,14 @@ ApplicationWindow {
         onTriggered: win.hudText = ""
     }
 
-    function showHud(msg) {
+    function showHud(msg, duration = 900) {
+        hudTimer.interval = duration
         win.hudText = msg
         hudTimer.restart()
     }
 
     function seekBy(seconds) {
-        if (!playerLoader.item)
-            return
+        if (!playerLoader.item || !playerLoader.item.seekable) return
         playerLoader.item.seekRelative(seconds)
         win.showHud((seconds > 0 ? "+" : "") + seconds + "s")
         win.wakeOsd()
@@ -257,12 +370,25 @@ ApplicationWindow {
     }
 
     function stopAndSave() {
-        if (playerLoader.item) {
-            if (playerLoader.item.duration > 1)
-                backend.recordProgress(playerLoader.item.position, playerLoader.item.duration)
-            playerLoader.item.stop()
-        }
         backend.stopPlayback()
+    }
+
+    function confirmPlayback() {
+        if (playbackFailed || upNextVideo) {
+            if (secondaryAction) { stopAndSave(); return }
+            if (playbackFailed) {
+                playerErrorText = ""
+                backend.retryCurrentVideo()
+            } else {
+                upNextTimer.stop()
+                upNextVideo = null
+                upNextCountdown = 0
+                if (!backend.playNext()) stopAndSave()
+            }
+        } else if (playerLoader.item && playerLoader.item.loaded) {
+            playerLoader.item.togglePause()
+            wakeOsd()
+        }
     }
 
     function toggleFullscreen() {
@@ -286,14 +412,22 @@ ApplicationWindow {
         win.wakeOsd()
     }
 
-    function gridColumns() {
-        return Math.max(2, Math.floor(resultsGrid.width / 290))
+    function gridColumns(view) {
+        const grid = view || resultsGrid
+        if (!grid) return 1
+        if (win.standalone) return grid.columns
+        if (win.compact) return 1
+        if (!backend.tvMode) return Math.max(2, Math.floor(grid.width / 290))
+        const maxWidth = Math.max(232, Math.floor((grid.height - 98) * 16 / 9) + 16)
+        // Aim for two complete rows with the history shelf visible at 720p.
+        const columns = Math.round(grid.width / (win.historyItems.length ? 300 : 365))
+        return Math.max(2, columns, Math.ceil(grid.width / maxWidth))
     }
 
     // ─── Keyboard & Siri Remote Shortcuts ──────────────────────────────────
     Shortcut {
         sequence: "?"
-        enabled: !win.typing
+        enabled: help.visible || !win.typing
         onActivated: help.opened ? help.close() : help.open()
     }
     Shortcut {
@@ -305,8 +439,7 @@ ApplicationWindow {
         sequence: "/"
         enabled: !win.typing && !backend.playing
         onActivated: {
-            searchField.forceActiveFocus()
-            searchField.selectAll()
+            win.openSearch()
         }
     }
     Shortcut {
@@ -324,6 +457,7 @@ ApplicationWindow {
     }
     Shortcut {
         sequence: "Space"
+        autoRepeat: false
         enabled: !win.typing && backend.playing
         onActivated: {
             if (playerLoader.item) playerLoader.item.togglePause()
@@ -332,6 +466,7 @@ ApplicationWindow {
     }
     Shortcut {
         sequence: "K"
+        autoRepeat: false
         enabled: !win.typing && backend.playing
         onActivated: {
             if (playerLoader.item) playerLoader.item.togglePause()
@@ -361,8 +496,9 @@ ApplicationWindow {
     Shortcut {
         sequence: "S"
         enabled: !win.typing && backend.playing
+        autoRepeat: false
         onActivated: {
-            if (playerLoader.item) {
+            if (playerLoader.item && playerLoader.item.captionsAvailable) {
                 playerLoader.item.toggleSubtitles()
                 win.showHud(playerLoader.item.subtitlesEnabled ? qsTr("Captions On") : qsTr("Captions Off"))
                 win.wakeOsd()
@@ -379,30 +515,34 @@ ApplicationWindow {
         enabled: !win.typing
         onActivated: {
             win.dpadUsed()
+            if (win.standalone && !backend.playing) { browseRoot.item.move(Qt.Key_Left); return }
             if (backend.playing) {
-                win.seekBy(-5)
+                if (win.playbackFailed || win.upNextVideo) {
+                    win.secondaryAction = false
+                    if (win.upNextVideo) upNextTimer.stop()
+                } else win.seekBy(-5)
                 return
             }
             if (win.focusZone === "grid") {
                 const cols = win.gridColumns()
                 if (win.selectedIndex <= 0 || (win.selectedIndex % cols) === 0) {
-                    win.focusZone = "rail"
+                    win.enterRail()
                 } else {
                     win.selectedIndex -= 1
                     resultsGrid.positionViewAtIndex(win.selectedIndex, GridView.Contain)
                 }
             } else if (win.focusZone === "history") {
                 if (win.historyIndex <= 0)
-                    win.focusZone = "rail"
+                    win.enterRail()
                 else
                     win.historyIndex -= 1
             } else if (win.focusZone === "categories") {
                 if (win.catIndex <= 0)
-                    win.focusZone = "rail"
+                    win.enterRail()
                 else
                     win.catIndex -= 1
             } else if (win.focusZone === "hero") {
-                win.focusZone = "rail"
+                win.enterRail()
             }
         }
     }
@@ -411,19 +551,26 @@ ApplicationWindow {
         enabled: !win.typing
         onActivated: {
             win.dpadUsed()
+            if (win.standalone && !backend.playing) { browseRoot.item.move(Qt.Key_Right); return }
             if (backend.playing) {
-                win.seekBy(5)
+                if (win.playbackFailed || win.upNextVideo) {
+                    win.secondaryAction = true
+                    if (win.upNextVideo) upNextTimer.stop()
+                } else win.seekBy(5)
                 return
             }
             if (win.focusZone === "rail") {
-                win.focusZone = backend.results.length > 0 ? "grid" : "hero"
+                win.focusZone = win.railReturn === "history" && win.historyItems.length ? "history" :
+                                win.railReturn === "categories" ? "categories" :
+                                backend.results.length > 0 ? "grid" : "hero"
                 if (win.focusZone === "grid" && win.selectedIndex < 0)
                     win.selectedIndex = 0
             } else if (win.focusZone === "categories") {
                 win.catIndex = Math.min(win.categories.length - 1, win.catIndex + 1)
             } else if (win.focusZone === "history") {
-                win.historyIndex = Math.min(backend.history.length - 1, win.historyIndex + 1)
+                win.historyIndex = Math.min(win.historyItems.length - 1, win.historyIndex + 1)
             } else if (win.focusZone === "grid" && backend.results.length > 0) {
+                if (backend.tvMode && (win.selectedIndex + 1) % win.gridColumns() === 0) return
                 win.selectedIndex = Math.min(backend.results.length - 1, win.selectedIndex + 1)
                 resultsGrid.positionViewAtIndex(win.selectedIndex, GridView.Contain)
             }
@@ -434,24 +581,27 @@ ApplicationWindow {
         enabled: !win.typing
         onActivated: {
             win.dpadUsed()
+            if (win.standalone && !backend.playing) { browseRoot.item.move(Qt.Key_Up); return }
             if (backend.playing) {
                 win.adjustVolume(5)
                 return
             }
             if (win.focusZone === "rail") {
-                win.railIndex = Math.max(0, win.railIndex - 1)
+                win.railIndex = Math.max(backend.tvMode ? -1 : 0, win.railIndex - 1)
             } else if (win.focusZone === "grid") {
                 const cols = win.gridColumns()
                 if (win.selectedIndex < cols) {
-                    win.focusZone = backend.history.length > 0 ? "history" : "hero"
+                    win.focusZone = win.historyItems.length > 0 ? "history" : win.tvGrid ? "categories" : "hero"
                 } else {
                     win.selectedIndex -= cols
                     resultsGrid.positionViewAtIndex(win.selectedIndex, GridView.Contain)
                 }
             } else if (win.focusZone === "history") {
-                win.focusZone = "hero"
+                win.focusZone = win.tvGrid ? "categories" : "hero"
             } else if (win.focusZone === "hero") {
                 win.focusZone = "categories"
+            } else if (win.focusZone === "categories" && backend.tvMode) {
+                win.openSearch()
             }
         }
     }
@@ -460,16 +610,18 @@ ApplicationWindow {
         enabled: !win.typing
         onActivated: {
             win.dpadUsed()
+            if (win.standalone && !backend.playing) { browseRoot.item.move(Qt.Key_Down); return }
             if (backend.playing) {
-                win.adjustVolume(-5)
+                if (backend.tvMode && !win.playbackFailed && !win.upNextVideo) transport.open()
+                else win.adjustVolume(-5)
                 return
             }
             if (win.focusZone === "rail") {
-                win.railIndex = Math.min(backend.services.length - 1, win.railIndex + 1)
+                win.railIndex = Math.min(backend.services.length + (backend.tvMode ? 2 : -1), win.railIndex + 1)
             } else if (win.focusZone === "categories") {
-                win.focusZone = "hero"
+                win.focusZone = !win.tvGrid ? "hero" : win.historyItems.length ? "history" : "grid"
             } else if (win.focusZone === "hero") {
-                if (backend.history.length > 0) {
+                if (win.historyItems.length > 0) {
                     win.focusZone = "history"
                 } else if (backend.results.length > 0) {
                     win.focusZone = "grid"
@@ -481,21 +633,29 @@ ApplicationWindow {
                     if (win.selectedIndex < 0) win.selectedIndex = 0
                 }
             } else if (win.focusZone === "grid" && backend.results.length > 0) {
+                if (backend.tvMode && (Math.floor(win.selectedIndex / win.gridColumns()) + 1) * win.gridColumns() >= backend.results.length) return
                 win.selectedIndex = Math.min(backend.results.length - 1, win.selectedIndex + win.gridColumns())
                 resultsGrid.positionViewAtIndex(win.selectedIndex, GridView.Contain)
             }
         }
     }
     Shortcut {
-        sequence: "Return"
-        enabled: !win.typing && !backend.playing
-        onActivated: win.activateFocused()
+        sequences: ["Return", "Enter"]
+        autoRepeat: false
+        enabled: !win.typing
+        onActivated: {
+            if (!backend.playing) win.activateFocused()
+            else win.confirmPlayback()
+        }
     }
     Shortcut {
-        sequence: "Escape"
-        enabled: true
+        sequences: ["Escape", "Back"]
+        autoRepeat: false
+        enabled: !tvSearch.visible && !nameInput.visible && !addressInput.visible
         onActivated: {
-            if (controlCenter.opened) {
+            if (transport.opened) {
+                transport.dismiss()
+            } else if (controlCenter.opened) {
                 controlCenter.close()
             } else if (help.opened) {
                 help.close()
@@ -505,902 +665,68 @@ ApplicationWindow {
                 win.stopAndSave()
             } else if (backend.activeWebUrl.length > 0) {
                 backend.closeWebService()
-            } else if (searchField.activeFocus) {
-                browseRoot.forceActiveFocus()
+            } else if (searchField && searchField.activeFocus) {
+                searchField.focus = false
+                searchField.text = backend.submittedQuery
+                Qt.inputMethod.hide()
+                browseRoot.item.forceActiveFocus()
+            } else if (win.standalone) {
+                browseRoot.item.back()
             } else if (win.focusZone !== "rail") {
-                win.focusZone = "rail"
+                win.enterRail()
+            } else if (backend.tvMode) {
+                Qt.quit()
             } else if (win.visibility === Window.FullScreen && !backend.tvMode) {
                 win.visibility = Window.Windowed
             }
         }
     }
 
-    // ─── Main App Stage (Sidebar + Content / Full-Bleed Web Service) ───────
-    Item {
+    Timer { id: noticeTimer; interval: 4000; onTriggered: webNotice.text = "" }
+    Label {
+        id: webNotice
+        z: 1000
+        anchors { horizontalCenter: parent.horizontalCenter; bottom: parent.bottom; bottomMargin: 32 }
+        visible: text.length > 0
+        width: Math.min(implicitWidth, win.width - 64)
+        padding: 16
+        wrapMode: Text.WordWrap
+        textFormat: Text.PlainText
+        font.pixelSize: 19
+        color: theme.foreground
+        background: Rectangle { color: theme.background; border.color: theme.accent; border.width: 2 }
+    }
+
+    TvSearch {
+        id: tvSearch
+        onSubmit: text => {
+            if (win.standalone) { browseRoot.item.submit(text); return }
+            searchField.text = text
+            win.focusZone = win.hasResults ? "grid" : "hero"
+            backend.searchYouTube(text)
+        }
+        onClosed: browseRoot.forceActiveFocus()
+    }
+
+    // Exactly one browse scene lives alongside the shared, lazy player.
+    Loader {
         id: browseRoot
         anchors.fill: parent
         visible: !backend.playing
-        focus: !backend.playing
-
-        // ── Content Stage (tracks sidebar width on wide, bottom bar on compact) ──
-        Item {
-            anchors.top: parent.top
-            anchors.bottom: parent.bottom
-            anchors.right: parent.right
-            anchors.left: parent.left
-            anchors.leftMargin: (!win.compact && navRail.visible) ? navRail.width : 0
-            anchors.bottomMargin: (win.compact && navRail.visible) ? 56 : 0
-
-            // ── Full-Bleed Embedded Web Service (Zero Browser Chrome) ──────
-            Loader {
-                id: webServiceLoader
-                anchors.fill: parent
-                active: backend.webEngineAvailable && backend.activeWebUrl.length > 0
-                visible: active
-                source: active ? "qrc:/WebServicePane.qml" : ""
-                onLoaded: {
-                    if (item) {
-                        item.serviceName = Qt.binding(() => backend.activeServiceName)
-                        item.serviceUrl = Qt.binding(() => backend.activeWebUrl)
-                        item.requestClose.connect(() => {
-                            win.webFullscreen = false
-                            backend.closeWebService()
-                        })
-                        item.requestFullscreen.connect((on) => {
-                            win.webFullscreen = on
-                        })
-                    }
-                }
-            }
-
-            // ── Native YouTube TV Home & Search Stage ──────────────────────
-            ColumnLayout {
-                anchors.fill: parent
-                spacing: 0
-                visible: !webServiceLoader.active
-
-                // Sleek YouTube-style 2px top loading hairline (zero layout shift)
-                Rectangle {
-                    Layout.fillWidth: true
-                    Layout.preferredHeight: 2
-                    color: "transparent"
-                    clip: true
-
-                    Rectangle {
-                        id: loadingBar
-                        visible: backend.searching
-                        height: 2
-                        width: Math.max(120, parent.width * 0.28)
-                        color: theme.accent
-                        NumberAnimation on x {
-                            running: backend.searching
-                            loops: Animation.Infinite
-                            from: -loadingBar.width
-                            to: loadingBar.parent.width
-                            duration: 1100
-                            easing.type: Easing.InOutQuad
-                        }
-                    }
-                }
-
-                // ── Full-Bleed Borderless Hero Spotlight ───────────────────
-                Item {
-                    id: heroBanner
-                    Layout.fillWidth: true
-                    Layout.preferredHeight: 268
-                    clip: true
-
-                    // Background artwork
-                    Image {
-                        anchors.fill: parent
-                        source: win.featuredVideo ? (win.featuredVideo.heroThumbnail || win.featuredVideo.thumbnail || "") : ""
-                        fillMode: Image.PreserveAspectCrop
-                        asynchronous: true
-                        smooth: true
-                        visible: status === Image.Ready
-                    }
-
-                    // Subtle fallback ambient cinema gradient when no thumbnail yet
-                    Rectangle {
-                        anchors.fill: parent
-                        visible: !(win.featuredVideo && win.featuredVideo.thumbnail)
-                        gradient: Gradient {
-                            orientation: Gradient.Horizontal
-                            GradientStop { position: 0.0; color: theme.background }
-                            GradientStop { position: 1.0; color: theme.colors.lighter_background || theme.colors.selection }
-                        }
-                    }
-
-                    // Left-to-right readability scrim
-                    Rectangle {
-                        anchors.fill: parent
-                        gradient: Gradient {
-                            orientation: Gradient.Horizontal
-                            GradientStop { position: 0.0; color: theme.light ? "#F5F4F6FA" : "#FA0B0B10" }
-                            GradientStop { position: 0.50; color: theme.light ? "#CCF4F6FA" : "#C40B0B10" }
-                            GradientStop { position: 1.0; color: theme.light ? "#22F4F6FA" : "#180B0B10" }
-                        }
-                    }
-
-                    // Bottom melt-into-background fade (borderless Apple TV / Netflix look)
-                    Rectangle {
-                        anchors.left: parent.left
-                        anchors.right: parent.right
-                        anchors.bottom: parent.bottom
-                        height: 96
-                        gradient: Gradient {
-                            GradientStop { position: 0.0; color: "transparent" }
-                            GradientStop { position: 1.0; color: theme.background }
-                        }
-                    }
-
-                    ColumnLayout {
-                        anchors.fill: parent
-                        anchors.leftMargin: 28
-                        anchors.rightMargin: 28
-                        anchors.topMargin: 18
-                        anchors.bottomMargin: 20
-                        spacing: 14
-
-                        // Floating Search & Category Bar
-                        RowLayout {
-                            Layout.fillWidth: true
-                            spacing: 10
-
-                            TextField {
-                                id: searchField
-                                objectName: "searchField"
-                                Layout.preferredWidth: 320
-                                Layout.maximumWidth: 420
-                                placeholderText: qsTr("Search YouTube...")
-                                font.pixelSize: 13
-                                leftPadding: 14
-                                rightPadding: 14
-                                onAccepted: {
-                                    if (text.trim().length > 0) {
-                                        backend.searchYouTube(text)
-                                        browseRoot.forceActiveFocus()
-                                    }
-                                }
-                            }
-
-                            Button {
-                                id: searchButton
-                                objectName: "searchButton"
-                                Layout.preferredWidth: 92
-                                text: qsTr("Search")
-                                highlighted: true
-                                enabled: !backend.searching && searchField.text.trim().length > 0
-                                contentItem: Label {
-                                    text: searchButton.text
-                                    font: searchButton.font
-                                    color: theme.accentForeground
-                                    horizontalAlignment: Text.AlignHCenter
-                                    verticalAlignment: Text.AlignVCenter
-                                }
-                                onClicked: {
-                                    backend.searchYouTube(searchField.text)
-                                    browseRoot.forceActiveFocus()
-                                }
-                            }
-
-                            Item { Layout.preferredWidth: 8 }
-
-                            // Clean category chips
-                            Repeater {
-                                model: win.categories
-                                delegate: Rectangle {
-                                    required property string modelData
-                                    required property int index
-                                    readonly property bool active: backend.activeCategory === modelData
-                                    readonly property bool focused: win.focusZone === "categories" && win.catIndex === index
-                                    implicitHeight: 30
-                                    implicitWidth: chipText.implicitWidth + 22
-                                    radius: 15
-                                    color: active
-                                           ? theme.accent
-                                           : (chipMouse.containsMouse || focused ? theme.colors.selection : (theme.light ? "#CCFFFFFF" : "#88181822"))
-                                    border.width: focused ? 2 : (active ? 0 : 1)
-                                    border.color: focused ? theme.accent : theme.colors.selection
-                                    scale: focused ? 1.06 : 1.0
-                                    Behavior on scale { NumberAnimation { duration: 110; easing.type: Easing.OutCubic } }
-
-                                    Label {
-                                        id: chipText
-                                        anchors.centerIn: parent
-                                        text: modelData
-                                        font.pixelSize: 12
-                                        font.weight: active ? Font.DemiBold : Font.Normal
-                                        color: active ? theme.accentForeground : theme.foreground
-                                    }
-
-                                    MouseArea {
-                                        id: chipMouse
-                                        anchors.fill: parent
-                                        hoverEnabled: true
-                                        cursorShape: Qt.PointingHandCursor
-                                        onClicked: backend.loadCategory(modelData)
-                                    }
-                                }
-                            }
-
-                            Item { Layout.fillWidth: true }
-
-                            Label {
-                                id: statusLabel
-                                objectName: "statusLabel"
-                                text: backend.statusMessage
-                                visible: backend.searching
-                                font.pixelSize: 12
-                                opacity: 0.7
-                            }
-                        }
-
-                        Item { Layout.fillHeight: true }
-
-                        // Hero Video Metadata & Primary Play CTA
-                        ColumnLayout {
-                            Layout.fillWidth: true
-                            Layout.maximumWidth: 660
-                            spacing: 8
-
-                            RowLayout {
-                                spacing: 10
-                                Image {
-                                    Layout.preferredWidth: 24
-                                    Layout.preferredHeight: 17
-                                    source: backend.themedIcon("qrc:/icons/youtube.svg", theme.accent, theme.background)
-                                    sourceSize.width: 48
-                                    sourceSize.height: 34
-                                    fillMode: Image.PreserveAspectFit
-                                    smooth: true
-                                }
-                                Label {
-                                    text: {
-                                        if (!win.featuredVideo)
-                                            return qsTr("Featured")
-                                        const parts = []
-                                        if (win.featuredVideo.channel) parts.push(win.featuredVideo.channel)
-                                        if (win.featuredVideo.views) parts.push(win.featuredVideo.views)
-                                        if (win.featuredVideo.duration) parts.push(win.featuredVideo.duration)
-                                        return parts.join("  ·  ")
-                                    }
-                                    font.pixelSize: 12
-                                    font.weight: Font.Medium
-                                    opacity: 0.85
-                                    elide: Text.ElideRight
-                                    Layout.fillWidth: true
-                                }
-                            }
-
-                            Label {
-                                text: win.featuredVideo
-                                      ? win.featuredVideo.title
-                                      : qsTr("StreamHub")
-                                font.pixelSize: 26
-                                font.weight: Font.Bold
-                                maximumLineCount: 2
-                                wrapMode: Text.WordWrap
-                                elide: Text.ElideRight
-                                Layout.fillWidth: true
-                            }
-
-                            RowLayout {
-                                spacing: 10
-                                Layout.topMargin: 2
-
-                                Button {
-                                    id: heroPlayBtn
-                                    text: win.featuredVideo ? qsTr("▶  Play Now") : qsTr("▶  Browse Trending")
-                                    highlighted: true
-                                    scale: win.focusZone === "hero" ? 1.06 : 1.0
-                                    Behavior on scale { NumberAnimation { duration: 110; easing.type: Easing.OutCubic } }
-                                    contentItem: Label {
-                                        text: heroPlayBtn.text
-                                        font.pixelSize: 13
-                                        font.weight: Font.DemiBold
-                                        color: theme.accentForeground
-                                        horizontalAlignment: Text.AlignHCenter
-                                        verticalAlignment: Text.AlignVCenter
-                                    }
-                                    onClicked: {
-                                        if (win.featuredVideo)
-                                            backend.playVideo(win.featuredVideo.url, win.featuredVideo.title,
-                                                              win.featuredVideo.channel, win.featuredVideo.thumbnail)
-                                        else
-                                            backend.loadCategory("Trending")
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-
-                // ── Continue Watching Shelf (shown when history exists) ─────
-                ColumnLayout {
-                    Layout.fillWidth: true
-                    Layout.leftMargin: 24
-                    Layout.rightMargin: 24
-                    Layout.bottomMargin: 8
-                    spacing: 8
-                    visible: backend.history.length > 0
-
-                    Label {
-                        text: qsTr("Continue Watching")
-                        font.pixelSize: 15
-                        font.weight: Font.DemiBold
-                        opacity: 0.9
-                        Layout.leftMargin: 4
-                    }
-
-                    ListView {
-                        Layout.fillWidth: true
-                        Layout.preferredHeight: 136
-                        orientation: ListView.Horizontal
-                        spacing: 12
-                        clip: true
-                        model: backend.history
-
-                        delegate: Rectangle {
-                            id: histCard
-                            required property var modelData
-                            required property int index
-                            readonly property bool focused: win.focusZone === "history" && win.historyIndex === index
-                            width: 210
-                            height: 132
-                            radius: theme.radius > 0 ? Math.min(theme.radius, 10) : 8
-                            color: histMouse.containsMouse || focused ? (theme.colors.lighter_background || theme.colors.selection) : "transparent"
-                            border.width: focused ? 2 : (histMouse.containsMouse ? 1 : 0)
-                            border.color: theme.accent
-                            scale: focused ? 1.04 : 1.0
-                            Behavior on scale { NumberAnimation { duration: 120; easing.type: Easing.OutCubic } }
-
-                            ColumnLayout {
-                                anchors.fill: parent
-                                anchors.margins: 4
-                                spacing: 5
-
-                                Rectangle {
-                                    Layout.fillWidth: true
-                                    Layout.preferredHeight: 96
-                                    radius: 6
-                                    clip: true
-                                    color: theme.colors.selection
-
-                                    Image {
-                                        anchors.fill: parent
-                                        source: histCard.modelData.thumbnail || ""
-                                        fillMode: Image.PreserveAspectCrop
-                                        asynchronous: true
-                                        smooth: true
-                                    }
-
-                                    // Theme-colored resume progress bar
-                                    Rectangle {
-                                        anchors.left: parent.left
-                                        anchors.right: parent.right
-                                        anchors.bottom: parent.bottom
-                                        height: 3
-                                        color: "#66000000"
-                                        Rectangle {
-                                            anchors.left: parent.left
-                                            anchors.top: parent.top
-                                            anchors.bottom: parent.bottom
-                                            width: parent.width * Math.max(0.05, Math.min(1.0, histCard.modelData.progress || 0))
-                                            color: theme.accent
-                                        }
-                                    }
-                                }
-
-                                Label {
-                                    text: histCard.modelData.title || ""
-                                    font.pixelSize: 12
-                                    font.weight: Font.Medium
-                                    elide: Text.ElideRight
-                                    Layout.fillWidth: true
-                                }
-                            }
-
-                            MouseArea {
-                                id: histMouse
-                                anchors.fill: parent
-                                hoverEnabled: true
-                                cursorShape: Qt.PointingHandCursor
-                                onClicked: backend.playVideo(
-                                    histCard.modelData.url,
-                                    histCard.modelData.title,
-                                    histCard.modelData.channel || "",
-                                    histCard.modelData.thumbnail || "",
-                                    histCard.modelData.position || 0
-                                )
-                            }
-                        }
-                    }
-                }
-
-                // ── 16:9 Video Grid + Animated Shimmer Skeletons ───────────
-                Item {
-                    Layout.fillWidth: true
-                    Layout.fillHeight: true
-                    Layout.leftMargin: 20
-                    Layout.rightMargin: 20
-                    Layout.bottomMargin: 12
-
-                    GridView {
-                        id: resultsGrid
-                        objectName: "resultsList"
-                        anchors.fill: parent
-                        clip: true
-                        model: backend.results
-                        cellWidth: Math.floor(width / (win.compact ? 1 : Math.max(2, Math.floor(width / 290))))
-                        cellHeight: Math.round((cellWidth - 16) * 9 / 16) + 72
-
-                        delegate: Item {
-                            id: cardRoot
-                            required property var modelData
-                            required property int index
-                            width: resultsGrid.cellWidth
-                            height: resultsGrid.cellHeight
-
-                            readonly property bool active: win.focusZone === "grid" && index === win.selectedIndex
-                            readonly property bool hovered: cardMouse.containsMouse
-
-                            Rectangle {
-                                anchors.fill: parent
-                                anchors.margins: 8
-                                radius: theme.radius > 0 ? Math.min(theme.radius + 2, 12) : 10
-                                color: cardRoot.active || cardRoot.hovered
-                                       ? (theme.colors.lighter_background || theme.colors.selection)
-                                       : "transparent"
-                                border.width: cardRoot.active ? 2 : (cardRoot.hovered ? 1 : 0)
-                                border.color: cardRoot.active ? theme.accent : theme.colors.selection
-                                scale: cardRoot.active ? 1.04 : (cardRoot.hovered ? 1.02 : 1.0)
-
-                                Behavior on scale { NumberAnimation { duration: 130; easing.type: Easing.OutCubic } }
-
-                                ColumnLayout {
-                                    anchors.fill: parent
-                                    anchors.margins: 6
-                                    spacing: 8
-
-                                    // 16:9 Thumbnail
-                                    Rectangle {
-                                        Layout.fillWidth: true
-                                        Layout.preferredHeight: Math.round(width * 9 / 16)
-                                        radius: theme.radius > 0 ? Math.min(theme.radius, 10) : 8
-                                        clip: true
-                                        color: theme.colors.selection
-
-                                        Image {
-                                            id: thumbImg
-                                            anchors.fill: parent
-                                            source: cardRoot.modelData.thumbnail || ""
-                                            fillMode: Image.PreserveAspectCrop
-                                            asynchronous: true
-                                            smooth: true
-                                        }
-
-                                        Rectangle {
-                                            anchors.fill: parent
-                                            color: "#55000000"
-                                            opacity: cardRoot.hovered || cardRoot.active ? 1 : 0
-                                            Behavior on opacity { NumberAnimation { duration: 120 } }
-
-                                            Rectangle {
-                                                anchors.centerIn: parent
-                                                width: 44
-                                                height: 44
-                                                radius: 22
-                                                color: "#CC000000"
-                                                border.width: 1
-                                                border.color: "#88FFFFFF"
-                                                Image {
-                                                    anchors.centerIn: parent
-                                                    anchors.horizontalCenterOffset: 1
-                                                    width: 18
-                                                    height: 18
-                                                    source: backend.themedIcon("qrc:/icons/ui/play.svg", "#FFFFFF")
-                                                    sourceSize.width: 36
-                                                    sourceSize.height: 36
-                                                    smooth: true
-                                                }
-                                            }
-                                        }
-
-                                        // Duration pill
-                                        Rectangle {
-                                            anchors.right: parent.right
-                                            anchors.bottom: parent.bottom
-                                            anchors.margins: 7
-                                            radius: 4
-                                            implicitHeight: 20
-                                            implicitWidth: durText.implicitWidth + 10
-                                            color: cardRoot.modelData.duration === "LIVE" ? (theme.colors.red || theme.accent) : "#D9000000"
-
-                                            Label {
-                                                id: durText
-                                                anchors.centerIn: parent
-                                                text: cardRoot.modelData.duration || ""
-                                                font.pixelSize: 11
-                                                font.bold: true
-                                                font.family: "monospace"
-                                                color: "#FFFFFF"
-                                            }
-                                        }
-                                    }
-
-                                    // Metadata row
-                                    RowLayout {
-                                        Layout.fillWidth: true
-                                        Layout.leftMargin: 2
-                                        Layout.rightMargin: 2
-                                        spacing: 10
-
-                                        Rectangle {
-                                            Layout.preferredWidth: 30
-                                            Layout.preferredHeight: 30
-                                            Layout.alignment: Qt.AlignTop
-                                            radius: 15
-                                            color: theme.colors.selection
-                                            Label {
-                                                anchors.centerIn: parent
-                                                text: (cardRoot.modelData.channel && cardRoot.modelData.channel.length > 0)
-                                                      ? cardRoot.modelData.channel.charAt(0).toUpperCase()
-                                                      : "Y"
-                                                font.pixelSize: 12
-                                                font.bold: true
-                                                color: theme.accent
-                                            }
-                                        }
-
-                                        ColumnLayout {
-                                            Layout.fillWidth: true
-                                            spacing: 2
-
-                                            Label {
-                                                text: cardRoot.modelData.title || ""
-                                                font.pixelSize: 13
-                                                font.weight: Font.DemiBold
-                                                maximumLineCount: 2
-                                                wrapMode: Text.WordWrap
-                                                elide: Text.ElideRight
-                                                Layout.fillWidth: true
-                                            }
-
-                                            Label {
-                                                text: {
-                                                    const ch = cardRoot.modelData.channel || ""
-                                                    const vw = cardRoot.modelData.views || ""
-                                                    return (ch && vw) ? (ch + " · " + vw) : (ch || vw)
-                                                }
-                                                font.pixelSize: 11
-                                                opacity: 0.65
-                                                elide: Text.ElideRight
-                                                Layout.fillWidth: true
-                                            }
-                                        }
-                                    }
-                                }
-
-                                MouseArea {
-                                    id: cardMouse
-                                    anchors.fill: parent
-                                    hoverEnabled: true
-                                    cursorShape: Qt.PointingHandCursor
-                                    onEntered: win.selectedIndex = cardRoot.index
-                                    onClicked: {
-                                        win.selectedIndex = cardRoot.index
-                                        backend.playVideo(cardRoot.modelData.url, cardRoot.modelData.title,
-                                                          cardRoot.modelData.channel, cardRoot.modelData.thumbnail)
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    // Animated 16:9 Shimmer Skeleton Cards while loading
-                    GridView {
-                        anchors.fill: parent
-                        clip: true
-                        interactive: false
-                        visible: backend.searching && backend.results.length === 0
-                        model: 8
-                        cellWidth: resultsGrid.cellWidth
-                        cellHeight: resultsGrid.cellHeight
-
-                        delegate: Item {
-                            width: resultsGrid.cellWidth
-                            height: resultsGrid.cellHeight
-
-                            ColumnLayout {
-                                anchors.fill: parent
-                                anchors.margins: 14
-                                spacing: 10
-
-                                Rectangle {
-                                    id: shimmerThumb
-                                    Layout.fillWidth: true
-                                    Layout.preferredHeight: Math.round(width * 9 / 16)
-                                    radius: 8
-                                    color: theme.colors.selection
-                                    SequentialAnimation on opacity {
-                                        running: backend.searching && backend.results.length === 0
-                                        loops: Animation.Infinite
-                                        NumberAnimation { from: 0.28; to: 0.58; duration: 750; easing.type: Easing.InOutQuad }
-                                        NumberAnimation { from: 0.58; to: 0.28; duration: 750; easing.type: Easing.InOutQuad }
-                                    }
-                                }
-                                Rectangle {
-                                    Layout.fillWidth: true
-                                    Layout.preferredHeight: 12
-                                    radius: 6
-                                    color: theme.colors.selection
-                                    opacity: shimmerThumb.opacity
-                                }
-                                Rectangle {
-                                    Layout.preferredWidth: Math.round(parent.width * 0.55)
-                                    Layout.preferredHeight: 10
-                                    radius: 5
-                                    color: theme.colors.selection
-                                    opacity: shimmerThumb.opacity * 0.8
-                                }
-                            }
-                        }
-                    }
-
-                    // Clean Empty State (only when not searching and no results)
-                    Label {
-                        anchors.centerIn: parent
-                        visible: !backend.searching && backend.results.length === 0
-                        text: qsTr("Pick a category above or press / to search YouTube")
-                        font.pixelSize: 14
-                        opacity: 0.55
-                    }
-                }
-            }
-        }
-
-        // ── Static Left TV / Touch Navigation Rail (bottom bar on compact < 640px) ──
-        Rectangle {
-            id: navRail
-            z: 20
-            anchors.top: win.compact ? undefined : parent.top
-            anchors.bottom: parent.bottom
-            anchors.left: parent.left
-            anchors.right: win.compact ? parent.right : undefined
-            width: win.compact ? parent.width : 72
-            height: win.compact ? 56 : parent.height
-            visible: !win.webFullscreen && !(backend.activeWebUrl.length > 0 && win.visibility === Window.FullScreen)
-            color: theme.colors.lighter_background || theme.background
-
-            // Subtle right divider
-            Rectangle {
-                anchors.top: parent.top
-                anchors.bottom: parent.bottom
-                anchors.right: parent.right
-                width: 1
-                color: theme.colors.selection
-                opacity: 0.65
-            }
-
-            ColumnLayout {
-                anchors.fill: parent
-                anchors.topMargin: 16
-                anchors.bottomMargin: 16
-                spacing: 8
-
-                // Search button
-                Rectangle {
-                    Layout.alignment: Qt.AlignHCenter
-                    Layout.preferredWidth: 48
-                    Layout.preferredHeight: 44
-                    radius: Math.min(12, theme.radius > 0 ? theme.radius : 10)
-                    color: navSearchMouse.containsMouse || searchField.activeFocus ? theme.colors.selection : "transparent"
-                    ToolTip.visible: navSearchMouse.containsMouse
-                    ToolTip.text: qsTr("Search")
-
-                    Image {
-                        anchors.centerIn: parent
-                        width: 20
-                        height: 20
-                        source: backend.themedIcon("qrc:/icons/ui/search.svg", searchField.activeFocus ? theme.accent : theme.foreground)
-                        sourceSize.width: 40
-                        sourceSize.height: 40
-                        smooth: true
-                    }
-
-                    MouseArea {
-                        id: navSearchMouse
-                        anchors.fill: parent
-                        hoverEnabled: true
-                        cursorShape: Qt.PointingHandCursor
-                        onClicked: {
-                            backend.closeWebService()
-                            searchField.forceActiveFocus()
-                            searchField.selectAll()
-                        }
-                    }
-                }
-
-                Rectangle {
-                    Layout.alignment: Qt.AlignHCenter
-                    Layout.preferredWidth: 32
-                    Layout.preferredHeight: 1
-                    color: theme.colors.selection
-                    opacity: 0.7
-                }
-
-                // Official streaming services
-                Repeater {
-                    model: backend.services
-                    delegate: Rectangle {
-                        id: svcBtn
-                        required property var modelData
-                        required property int index
-                        readonly property bool active: backend.activeServiceId === modelData.id
-                        readonly property bool focused: win.focusZone === "rail" && win.railIndex === index
-                        Layout.alignment: Qt.AlignHCenter
-                        Layout.preferredWidth: 50
-                        Layout.preferredHeight: 46
-                        radius: Math.min(12, theme.radius > 0 ? theme.radius : 10)
-                        color: active || focused || svcMouse.containsMouse ? theme.colors.selection : "transparent"
-                        border.width: focused ? 2 : 0
-                        border.color: theme.accent
-                        scale: focused ? 1.08 : 1.0
-                        Behavior on scale { NumberAnimation { duration: 110; easing.type: Easing.OutCubic } }
-                        ToolTip.visible: svcMouse.containsMouse
-                        ToolTip.text: modelData.name
-
-                        Rectangle {
-                            visible: svcBtn.active
-                            anchors.left: parent.left
-                            anchors.leftMargin: -11
-                            anchors.verticalCenter: parent.verticalCenter
-                            width: 4
-                            height: 24
-                            radius: 2
-                            color: theme.accent
-                        }
-
-                        Image {
-                            anchors.centerIn: parent
-                            width: 40
-                            height: 22
-                            visible: svcBtn.modelData.icon && svcBtn.modelData.icon.length > 0
-                            source: (svcBtn.modelData.icon && svcBtn.modelData.icon.length > 0)
-                                    ? backend.themedIcon(svcBtn.modelData.icon,
-                                                         (svcBtn.active || svcMouse.containsMouse) ? theme.accent : theme.foreground,
-                                                         theme.background)
-                                    : ""
-                            sourceSize.width: 128
-                            sourceSize.height: 72
-                            fillMode: Image.PreserveAspectFit
-                            smooth: true
-                            opacity: svcBtn.active || svcMouse.containsMouse ? 1.0 : 0.78
-                        }
-
-                        Rectangle {
-                            anchors.centerIn: parent
-                            width: 36
-                            height: 26
-                            radius: 7
-                            visible: !(svcBtn.modelData.icon && svcBtn.modelData.icon.length > 0)
-                            color: svcBtn.active ? theme.accent : "transparent"
-                            border.width: svcBtn.active ? 0 : 1
-                            border.color: svcMouse.containsMouse ? theme.accent : theme.colors.selection
-                            Label {
-                                anchors.centerIn: parent
-                                text: svcBtn.modelData.badge || "?"
-                                font.pixelSize: 11
-                                font.weight: Font.Bold
-                                color: svcBtn.active ? theme.accentForeground : (svcMouse.containsMouse ? theme.accent : theme.foreground)
-                            }
-                        }
-
-                        MouseArea {
-                            id: svcMouse
-                            anchors.fill: parent
-                            hoverEnabled: true
-                            acceptedButtons: Qt.LeftButton | Qt.RightButton
-                            cursorShape: Qt.PointingHandCursor
-                            onClicked: (mouse) => {
-                                if (svcBtn.modelData.id === "youtube" && mouse.button === Qt.RightButton)
-                                    backend.openYouTubeWeb()
-                                else
-                                    backend.openService(svcBtn.modelData.id)
-                            }
-                        }
-                    }
-                }
-
-                Item { Layout.fillHeight: true }
-
-                // tvOS Control Center (Audio Output & Makase Modes) button
-                Rectangle {
-                    Layout.alignment: Qt.AlignHCenter
-                    Layout.preferredWidth: 44
-                    Layout.preferredHeight: 44
-                    radius: Math.min(10, theme.radius > 0 ? theme.radius : 8)
-                    color: navCcMouse.containsMouse || controlCenter.opened ? theme.colors.selection : "transparent"
-                    ToolTip.visible: navCcMouse.containsMouse
-                    ToolTip.text: qsTr("Control Center")
-
-                    Image {
-                        anchors.centerIn: parent
-                        width: 20
-                        height: 20
-                        source: backend.themedIcon("qrc:/icons/ui/sliders.svg", controlCenter.opened ? theme.accent : theme.foreground)
-                        sourceSize.width: 40
-                        sourceSize.height: 40
-                        opacity: 0.88
-                        smooth: true
-                    }
-
-                    MouseArea {
-                        id: navCcMouse
-                        anchors.fill: parent
-                        hoverEnabled: true
-                        cursorShape: Qt.PointingHandCursor
-                        onClicked: win.openControlCenter()
-                    }
-                }
-
-                // Manage Services & Accounts (+) button
-                Rectangle {
-                    Layout.alignment: Qt.AlignHCenter
-                    Layout.preferredWidth: 44
-                    Layout.preferredHeight: 44
-                    radius: Math.min(10, theme.radius > 0 ? theme.radius : 8)
-                    color: navAddMouse.containsMouse || servicesModal.opened ? theme.colors.selection : "transparent"
-                    ToolTip.visible: navAddMouse.containsMouse
-                    ToolTip.text: qsTr("Manage Services")
-
-                    Label {
-                        anchors.centerIn: parent
-                        text: "+"
-                        font.pixelSize: 22
-                        font.weight: Font.Medium
-                        opacity: 0.85
-                    }
-
-                    MouseArea {
-                        id: navAddMouse
-                        anchors.fill: parent
-                        hoverEnabled: true
-                        cursorShape: Qt.PointingHandCursor
-                        onClicked: servicesModal.open()
-                    }
-                }
-
-                // Shortcuts (?) button
-                Rectangle {
-                    Layout.alignment: Qt.AlignHCenter
-                    Layout.preferredWidth: 44
-                    Layout.preferredHeight: 44
-                    radius: Math.min(10, theme.radius > 0 ? theme.radius : 8)
-                    color: navHelpMouse.containsMouse ? theme.colors.selection : "transparent"
-                    ToolTip.visible: navHelpMouse.containsMouse
-                    ToolTip.text: qsTr("Shortcuts")
-
-                    Label {
-                        anchors.centerIn: parent
-                        text: "?"
-                        font.pixelSize: 16
-                        font.bold: true
-                        opacity: 0.75
-                    }
-
-                    MouseArea {
-                        id: navHelpMouse
-                        anchors.fill: parent
-                        hoverEnabled: true
-                        cursorShape: Qt.PointingHandCursor
-                        onClicked: help.open()
-                    }
-                }
-            }
+        focus: visible
+        sourceComponent: win.standalone ? youtubePane : hubPane
+        onLoaded: {
+            // The backend owns the displayed results through a launcher handoff.
+            // Restore only the submitted search, never an unfinished edit.
+            item.searchBox.text = backend.submittedQuery
+            if (!backend.playing) forceActiveFocus()
         }
     }
+    Component { id: hubPane; HubBrowse { host: win } }
+    Component { id: youtubePane; YouTubeBrowse { host: win } }
+    readonly property var searchField: browseRoot.item ? browseRoot.item.searchBox : null
+    readonly property var resultsGrid: browseRoot.item ? browseRoot.item.grid : null
+    readonly property alias appHelp: help
 
     // ─── Embedded In-Window Cinema Player (libmpv OpenGL FBO) ──────────────
     Rectangle {
@@ -1416,11 +742,17 @@ ApplicationWindow {
             sourceComponent: Component {
                 MpvItem {
                     id: mpv
+                    property bool replacingTrack: false
+                    property bool restoreCaptions: false
+                    captionInset: subtitlesEnabled && ((backend.tvMode && transport.showing) || (win.touchMode && (win.osdVisible || paused)))
+                    onCaptionsUnavailable: win.showHud(qsTr("Captions unavailable"))
+                    onAudioUnavailable: win.showHud(qsTr("Audio track unavailable"), 3500)
+                    onVolumeChanged: win.muted = (volume === 0)
                     anchors.fill: parent
                     Component.onCompleted: {
+                        backend.attachPlayer(mpv)
                         if (backend.currentVideoStreamUrl.length > 0)
-                            mpv.loadDirectStream(backend.currentVideoStreamUrl, backend.currentAudioStreamUrl, backend.currentCaptionUrl)
-                        backend.notifyPlaybackState(true, mpv.paused, mpv.duration)
+                            mpv.loadDirectStream(backend.currentVideoStreamUrl, backend.currentAudioStreamUrl, backend.currentCaptionUrl, backend.selectedAt)
                     }
                     onPositionChanged: {
                         if (!backend.sponsorBlockEnabled || backend.sponsorSegments.length === 0)
@@ -1438,25 +770,49 @@ ApplicationWindow {
                             }
                         }
                     }
-                    onPausedChanged: backend.notifyPlaybackState(backend.playing, mpv.paused, mpv.duration)
-                    onDurationChanged: {
-                        backend.notifyPlaybackState(backend.playing, mpv.paused, mpv.duration)
-                        if (!win.resumeApplied && backend.currentResumePosition > 3 && mpv.duration > backend.currentResumePosition + 5) {
-                            win.resumeApplied = true
-                            mpv.seekAbsolute(backend.currentResumePosition)
-                        }
+                    onDurationChanged: applyResume()
+                    onLoadedChanged: {
+                        if (!loaded) return
+                        applyResume()
+                        if (restoreCaptions && captionsAvailable && !subtitlesEnabled)
+                            toggleSubtitles()
+                        restoreCaptions = false
+                        win.wakeOsd()
                     }
-                    onPlaybackError: (msg) => {
+                    onPausedChanged: if (loaded) win.wakeOsd()
+                    onBufferingChanged: if (loaded && !buffering && win.osdVisible) osdTimer.restart()
+                    onSeekableChanged: applyResume()
+                    function applyResume() {
+                        if (!mpv.loaded || !mpv.seekable || win.resumeApplied) return
+                        const position = backend.currentResumePosition
+                        // The history cutoffs don't apply to quality changes
+                        // during the first or last few seconds of a video.
+                        if (position <= (replacingTrack ? 0 : 3) || mpv.duration <= position + (replacingTrack ? 0 : 5)) return
+                        win.resumeApplied = true
+                        mpv.seekAbsolute(position)
+                    }
+                    onPlaybackError: (msg, failedToOpen, allowRefresh) => {
+                        if (failedToOpen && backend.refreshFailedStart(allowRefresh)) return
                         win.playerErrorText = msg
+                        if (failedToOpen && !allowRefresh) win.secondaryAction = true
                         win.wakeOsd()
                     }
                     onPlaybackEnded: {
+                        if (backend.benchmarkMode) return
                         const next = backend.nextVideo()
                         if (next && next.url) {
+                            win.secondaryAction = false
                             win.upNextVideo = next
                             win.upNextCountdown = 5
                             upNextTimer.restart()
                             win.wakeOsd()
+                        } else {
+                            // Do not destroy the loader while libmpv is dispatching EOF.
+                            const endedAt = backend.selectedAt
+                            Qt.callLater(() => {
+                                if (backend.playing && backend.selectedAt === endedAt && !mpv.loaded)
+                                    backend.stopPlayback()
+                            })
                         }
                     }
                     Connections {
@@ -1469,7 +825,11 @@ ApplicationWindow {
                                 win.upNextVideo = null
                                 win.upNextCountdown = 0
                                 upNextTimer.stop()
-                                mpv.loadDirectStream(videoUrl, audioUrl, captionUrl)
+                                // playVideo stops the old file first. Only a
+                                // replacement track has a loaded predecessor.
+                                mpv.replacingTrack = mpv.loaded
+                                mpv.restoreCaptions = mpv.loaded && mpv.subtitlesEnabled
+                                mpv.loadDirectStream(videoUrl, audioUrl, captionUrl, backend.selectedAt, backend.currentQuality)
                             }
                         }
                     }
@@ -1483,8 +843,14 @@ ApplicationWindow {
             hoverEnabled: true
             cursorShape: win.osdVisible || (playerLoader.item && (playerLoader.item.paused || playerLoader.item.buffering))
                          ? Qt.ArrowCursor : Qt.BlankCursor
-            onPositionChanged: win.wakeOsd()
+            enabled: !win.playbackFailed && !win.upNextVideo
+            onPositionChanged: if (!win.touchMode) win.wakeOsd()
             onClicked: {
+                if (win.touchMode) {
+                    if (win.osdVisible && playerLoader.item && playerLoader.item.loaded && !playerLoader.item.paused) win.osdVisible = false
+                    else win.wakeOsd()
+                    return
+                }
                 if (playerLoader.item) playerLoader.item.togglePause()
                 win.wakeOsd()
             }
@@ -1506,20 +872,24 @@ ApplicationWindow {
             anchors.top: parent.top
             anchors.topMargin: 96
             visible: win.hudText.length > 0
-            radius: 18
+            radius: backend.tvMode ? 0 : 18
             color: "#CC000000"
             border.width: 1
             border.color: theme.accent
-            implicitWidth: hudLbl.implicitWidth + 32
-            implicitHeight: 36
+            width: Math.min(parent.width - 24, hudLbl.implicitWidth + 32)
+            height: Math.max(36, hudLbl.implicitHeight + 16)
             z: 18
 
             Label {
                 id: hudLbl
                 anchors.centerIn: parent
+                width: parent.width - 32
                 text: win.hudText
+                textFormat: Text.PlainText
+                horizontalAlignment: Text.AlignHCenter
+                wrapMode: Text.Wrap
                 color: "#FFFFFF"
-                font.pixelSize: 14
+                font.pixelSize: backend.tvMode ? 18 : 14
                 font.bold: true
                 font.family: "monospace"
             }
@@ -1532,7 +902,7 @@ ApplicationWindow {
             visible: errText.length > 0
             width: Math.min(460, parent.width - 48)
             implicitHeight: errCol.implicitHeight + 40
-            radius: 16
+            radius: backend.tvMode ? 0 : 16
             color: "#E612121A"
             border.width: 1
             border.color: "#38FFFFFF"
@@ -1547,15 +917,18 @@ ApplicationWindow {
                 Label {
                     text: qsTr("Playback error")
                     color: "#FFFFFF"
-                    font.pixelSize: 16
+                    font.pixelSize: backend.tvMode ? 21 : 16
                     font.weight: Font.Bold
                 }
 
                 Label {
+                    textFormat: Text.PlainText
                     text: parent.parent.errText
                     color: "#CCCCCC"
-                    font.pixelSize: 13
-                    wrapMode: Text.WordWrap
+                    font.pixelSize: backend.tvMode ? 17 : 13
+                    wrapMode: Text.Wrap
+                    maximumLineCount: Math.max(2, Math.floor((win.height - 170) / 20))
+                    elide: Text.ElideRight
                     Layout.fillWidth: true
                 }
 
@@ -1565,16 +938,16 @@ ApplicationWindow {
 
                     Rectangle {
                         implicitWidth: retryLbl.implicitWidth + 28
-                        implicitHeight: 36
-                        radius: 18
-                        color: theme.accent
-                        scale: retryMouse.pressed ? 0.96 : 1.0
+                        implicitHeight: win.touchMode ? 44 : 36
+                        radius: backend.tvMode || win.touchMode ? 0 : 18
+                        color: win.secondaryAction ? "#33FFFFFF" : theme.accent
+                        scale: backend.tvMode ? 1 : (retryMouse.pressed ? 0.96 : 1.0)
                         Label {
                             id: retryLbl
                             anchors.centerIn: parent
                             text: qsTr("Retry")
-                            color: theme.accentForeground
-                            font.pixelSize: 13
+                            color: win.secondaryAction ? "#FFFFFF" : theme.accentForeground
+                            font.pixelSize: backend.tvMode ? 17 : 13
                             font.weight: Font.DemiBold
                         }
                         MouseArea {
@@ -1590,17 +963,17 @@ ApplicationWindow {
 
                     Rectangle {
                         implicitWidth: errBackLbl.implicitWidth + 24
-                        implicitHeight: 36
-                        radius: 18
-                        color: errBackMouse.containsMouse ? "#33FFFFFF" : "#1FFFFFFF"
+                        implicitHeight: win.touchMode ? 44 : 36
+                        radius: backend.tvMode || win.touchMode ? 0 : 18
+                        color: win.secondaryAction ? theme.accent : errBackMouse.containsMouse ? "#33FFFFFF" : "#1FFFFFFF"
                         border.width: 1
                         border.color: "#33FFFFFF"
                         Label {
                             id: errBackLbl
                             anchors.centerIn: parent
                             text: qsTr("Back")
-                            color: "#FFFFFF"
-                            font.pixelSize: 13
+                            color: win.secondaryAction ? theme.accentForeground : "#FFFFFF"
+                            font.pixelSize: backend.tvMode ? 17 : 13
                             font.weight: Font.Medium
                         }
                         MouseArea {
@@ -1621,7 +994,7 @@ ApplicationWindow {
             readonly property bool isLoading: backend.resolvingStream || !playerLoader.item || playerLoader.item.buffering
             anchors.centerIn: parent
             visible: !hasError && isLoading
-            radius: 26
+            radius: backend.tvMode ? 0 : 26
             color: "#D9111118"
             border.width: 1
             border.color: "#28FFFFFF"
@@ -1642,7 +1015,7 @@ ApplicationWindow {
                 Label {
                     text: backend.resolvingStream ? qsTr("Loading video...") : qsTr("Buffering...")
                     color: "#FFFFFF"
-                    font.pixelSize: 14
+                    font.pixelSize: backend.tvMode ? 18 : 14
                     font.weight: Font.DemiBold
                 }
             }
@@ -1653,14 +1026,14 @@ ApplicationWindow {
             readonly property bool hasError: backend.streamError.length > 0 || win.playerErrorText.length > 0
             readonly property bool isLoading: backend.resolvingStream || !playerLoader.item || playerLoader.item.buffering
             anchors.centerIn: parent
-            visible: !hasError && !isLoading && playerLoader.item && playerLoader.item.paused
+            visible: !win.touchMode && !hasError && !isLoading && playerLoader.item && playerLoader.item.paused
             width: 72
             height: 72
-            radius: 36
+            radius: backend.tvMode ? 0 : 36
             color: centerPlayMouse.containsMouse ? "#CC181822" : "#A612121A"
             border.width: 1.5
             border.color: "#4DFFFFFF"
-            scale: centerPlayMouse.pressed ? 0.92 : (centerPlayMouse.containsMouse ? 1.06 : 1.0)
+            scale: backend.tvMode ? 1 : (centerPlayMouse.pressed ? 0.92 : (centerPlayMouse.containsMouse ? 1.06 : 1.0))
             Behavior on scale { NumberAnimation { duration: 100 } }
             z: 14
 
@@ -1691,11 +1064,11 @@ ApplicationWindow {
         Rectangle {
             anchors.right: parent.right
             anchors.bottom: parent.bottom
-            anchors.rightMargin: 28
-            anchors.bottomMargin: 124
-            width: 340
+            anchors.rightMargin: backend.tvMode ? 24 : win.touchMode ? 16 : 28
+            anchors.bottomMargin: backend.tvMode ? 24 : win.touchMode ? 16 : 124
+            width: backend.tvMode ? Math.min(420, parent.width - 48) : Math.min(340, parent.width - 32)
             implicitHeight: upNextCol.implicitHeight + 28
-            radius: theme.radius > 0 ? Math.min(theme.radius + 2, 14) : 12
+            radius: backend.tvMode ? 0 : (theme.radius > 0 ? Math.min(theme.radius + 2, 14) : 12)
             color: theme.background
             border.width: 1
             border.color: theme.accent
@@ -1709,15 +1082,16 @@ ApplicationWindow {
                 spacing: 8
 
                 Label {
-                    text: qsTr("Up Next in %1 s").arg(win.upNextCountdown)
-                    font.pixelSize: 11
+                    text: upNextTimer.running ? qsTr("Up Next in %1 s").arg(win.upNextCountdown) : qsTr("Up Next")
+                    font.pixelSize: backend.tvMode ? 17 : 11
                     font.bold: true
                     color: theme.accent
                 }
 
                 Label {
+                    textFormat: Text.PlainText
                     text: win.upNextVideo ? (win.upNextVideo.title || "") : ""
-                    font.pixelSize: 14
+                    font.pixelSize: backend.tvMode ? 18 : 14
                     font.weight: Font.DemiBold
                     maximumLineCount: 2
                     wrapMode: Text.WordWrap
@@ -1726,1220 +1100,208 @@ ApplicationWindow {
                 }
 
                 RowLayout {
-                    spacing: 8
-                    Button {
-                        id: upNextPlayBtn
-                        text: qsTr("▶  Play Now")
-                        highlighted: true
-                        contentItem: Label {
-                            text: upNextPlayBtn.text
-                            font: upNextPlayBtn.font
-                            color: theme.accentForeground
-                            horizontalAlignment: Text.AlignHCenter
-                            verticalAlignment: Text.AlignVCenter
-                        }
-                        onClicked: {
-                            upNextTimer.stop()
-                            win.upNextVideo = null
-                            win.upNextCountdown = 0
-                            backend.playNext()
-                        }
-                    }
-                    Button {
-                        text: qsTr("Cancel")
-                        flat: true
-                        onClicked: {
-                            upNextTimer.stop()
-                            win.upNextVideo = null
-                            win.upNextCountdown = 0
-                        }
-                    }
-                }
-            }
-        }
-
-        // Top cinema gradient OSD
-        Rectangle {
-            anchors.top: parent.top
-            anchors.left: parent.left
-            anchors.right: parent.right
-            height: 92
-            opacity: win.osdVisible || backend.resolvingStream || backend.streamError.length > 0 || (playerLoader.item && (playerLoader.item.paused || playerLoader.item.buffering)) ? 1.0 : 0.0
-            visible: opacity > 0.01
-            Behavior on opacity { NumberAnimation { duration: 200 } }
-
-            gradient: Gradient {
-                GradientStop { position: 0.0; color: "#E6000000" }
-                GradientStop { position: 1.0; color: "#00000000" }
-            }
-
-            RowLayout {
-                anchors.fill: parent
-                anchors.leftMargin: 24
-                anchors.rightMargin: 24
-                anchors.topMargin: 16
-                anchors.bottomMargin: 20
-                spacing: 16
-
-                // Translucent glass pill Back button
-                Rectangle {
-                    implicitWidth: backRow.implicitWidth + 24
-                    Layout.preferredHeight: 36
-                    radius: 18
-                    color: backBtnMouse.pressed ? "#4DFFFFFF" : (backBtnMouse.containsMouse ? "#38FFFFFF" : "#22FFFFFF")
-                    border.width: 1
-                    border.color: backBtnMouse.containsMouse ? "#55FFFFFF" : "#2EFFFFFF"
-                    scale: backBtnMouse.pressed ? 0.96 : 1.0
-                    Behavior on scale { NumberAnimation { duration: 80 } }
-
-                    RowLayout {
-                        id: backRow
-                        anchors.centerIn: parent
-                        spacing: 6
-                        Image {
-                            Layout.preferredWidth: 16
-                            Layout.preferredHeight: 16
-                            source: backend.themedIcon("qrc:/icons/ui/back.svg", "#FFFFFF")
-                            sourceSize.width: 32
-                            sourceSize.height: 32
-                            smooth: true
-                        }
-                        Label {
-                            text: qsTr("Back")
-                            color: "#FFFFFF"
-                            font.pixelSize: 13
+                    spacing: 10
+                    Repeater {
+                        model: [qsTr("▶  Play Now"), qsTr("Cancel")]
+                        delegate: Button {
+                            id: actionButton
+                            required property int index
+                            required property string modelData
+                            readonly property bool chosen: win.secondaryAction === (index === 1)
+                            text: modelData
+                            font.pixelSize: backend.tvMode ? 17 : 13
                             font.weight: Font.DemiBold
-                        }
-                    }
-
-                    MouseArea {
-                        id: backBtnMouse
-                        anchors.fill: parent
-                        hoverEnabled: true
-                        cursorShape: Qt.PointingHandCursor
-                        onClicked: win.stopAndSave()
-                    }
-                }
-
-                ColumnLayout {
-                    Layout.fillWidth: true
-                    spacing: 2
-                    Label {
-                        text: backend.currentTitle
-                        font.pixelSize: 16
-                        font.weight: Font.Bold
-                        color: "#FFFFFF"
-                        elide: Text.ElideRight
-                        Layout.fillWidth: true
-                    }
-                    Label {
-                        text: backend.currentChannel
-                        font.pixelSize: 12
-                        color: "#B8FFFFFF"
-                        visible: text.length > 0
-                        elide: Text.ElideRight
-                        Layout.fillWidth: true
-                    }
-                }
-
-                // Translucent glass pill Fullscreen / Windowed button
-                Rectangle {
-                    implicitWidth: topFsRow.implicitWidth + 24
-                    Layout.preferredHeight: 36
-                    radius: 18
-                    color: topFsMouse.pressed ? "#4DFFFFFF" : (topFsMouse.containsMouse ? "#38FFFFFF" : "#22FFFFFF")
-                    border.width: 1
-                    border.color: topFsMouse.containsMouse ? "#55FFFFFF" : "#2EFFFFFF"
-                    scale: topFsMouse.pressed ? 0.96 : 1.0
-                    Behavior on scale { NumberAnimation { duration: 80 } }
-
-                    RowLayout {
-                        id: topFsRow
-                        anchors.centerIn: parent
-                        spacing: 7
-                        Image {
-                            Layout.preferredWidth: 15
-                            Layout.preferredHeight: 15
-                            source: backend.themedIcon(
-                                win.visibility === Window.FullScreen ? "qrc:/icons/ui/windowed.svg" : "qrc:/icons/ui/fullscreen.svg",
-                                "#FFFFFF"
-                            )
-                            sourceSize.width: 30
-                            sourceSize.height: 30
-                            smooth: true
-                        }
-                        Label {
-                            text: win.visibility === Window.FullScreen ? qsTr("Windowed") : qsTr("Fullscreen")
-                            color: "#FFFFFF"
-                            font.pixelSize: 13
-                            font.weight: Font.DemiBold
-                        }
-                    }
-
-                    MouseArea {
-                        id: topFsMouse
-                        anchors.fill: parent
-                        hoverEnabled: true
-                        cursorShape: Qt.PointingHandCursor
-                        onClicked: {
-                            win.toggleFullscreen()
-                            win.wakeOsd()
-                        }
-                    }
-                }
-            }
-        }
-
-        // Bottom cinema gradient OSD (YouTube / Apple TV scrub bar & transport)
-        Rectangle {
-            anchors.bottom: parent.bottom
-            anchors.left: parent.left
-            anchors.right: parent.right
-            height: 118
-            opacity: win.osdVisible || scrubMouse.pressed || (playerLoader.item && (playerLoader.item.paused || playerLoader.item.buffering)) ? 1.0 : 0.0
-            visible: opacity > 0.01
-            Behavior on opacity { NumberAnimation { duration: 200 } }
-
-            gradient: Gradient {
-                GradientStop { position: 0.0; color: "#00000000" }
-                GradientStop { position: 0.45; color: "#AA000000" }
-                GradientStop { position: 1.0; color: "#F2000000" }
-            }
-
-            ColumnLayout {
-                anchors.fill: parent
-                anchors.leftMargin: 24
-                anchors.rightMargin: 24
-                anchors.topMargin: 16
-                anchors.bottomMargin: 14
-                spacing: 10
-
-                // Custom tactile scrub bar with live hover timestamp preview
-                Item {
-                    id: scrubBar
-                    Layout.fillWidth: true
-                    Layout.preferredHeight: 24
-                    readonly property double dur: Math.max(1, playerLoader.item ? playerLoader.item.duration : 1)
-                    readonly property double livePos: playerLoader.item ? playerLoader.item.position : 0
-                    property bool dragging: false
-                    property double dragPos: 0
-                    readonly property double displayPos: dragging ? dragPos : livePos
-                    readonly property real ratio: Math.max(0, Math.min(1, displayPos / dur))
-                    readonly property real hoverRatio: Math.max(0, Math.min(1, scrubMouse.mouseX / Math.max(1, width)))
-
-                    // Floating hover time preview pill
-                    Rectangle {
-                        visible: scrubMouse.containsMouse || scrubBar.dragging
-                        x: Math.max(0, Math.min(scrubBar.width - width, scrubMouse.mouseX - width / 2))
-                        y: -30
-                        radius: 6
-                        color: "#E6111118"
-                        border.width: 1
-                        border.color: theme.colors.selection
-                        implicitWidth: hoverTimeLbl.implicitWidth + 16
-                        implicitHeight: 24
-                        Label {
-                            id: hoverTimeLbl
-                            anchors.centerIn: parent
-                            text: backend.formatTime(scrubBar.hoverRatio * scrubBar.dur)
-                            color: "#FFFFFF"
-                            font.family: "monospace"
-                            font.pixelSize: 11
-                            font.bold: true
-                        }
-                    }
-
-                    // Background track
-                    Rectangle {
-                        id: trackBg
-                        anchors.left: parent.left
-                        anchors.right: parent.right
-                        anchors.verticalCenter: parent.verticalCenter
-                        height: (scrubMouse.containsMouse || scrubBar.dragging) ? 7 : 4
-                        radius: height / 2
-                        color: "#4DFFFFFF"
-                        Behavior on height { NumberAnimation { duration: 100 } }
-
-                        // Filled progress
-                        Rectangle {
-                            anchors.left: parent.left
-                            anchors.top: parent.top
-                            anchors.bottom: parent.bottom
-                            width: parent.width * scrubBar.ratio
-                            radius: parent.radius
-                            color: theme.accent
-                        }
-                    }
-
-                    // Scrub thumb knob
-                    Rectangle {
-                        visible: scrubMouse.containsMouse || scrubBar.dragging
-                        width: scrubBar.dragging ? 16 : 13
-                        height: width
-                        radius: width / 2
-                        anchors.verticalCenter: parent.verticalCenter
-                        x: Math.max(0, Math.min(parent.width - width, parent.width * scrubBar.ratio - width / 2))
-                        color: "#FFFFFF"
-                        border.width: 2
-                        border.color: theme.accent
-                    }
-
-                    MouseArea {
-                        id: scrubMouse
-                        anchors.fill: parent
-                        hoverEnabled: true
-                        cursorShape: Qt.PointingHandCursor
-                        onPressed: (mouse) => {
-                            scrubBar.dragging = true
-                            scrubBar.dragPos = Math.max(0, Math.min(1, mouse.x / Math.max(1, width))) * scrubBar.dur
-                            win.wakeOsd()
-                        }
-                        onPositionChanged: (mouse) => {
-                            win.wakeOsd()
-                            if (scrubBar.dragging) {
-                                scrubBar.dragPos = Math.max(0, Math.min(1, mouse.x / Math.max(1, width))) * scrubBar.dur
+                            horizontalPadding: 14
+                            implicitHeight: backend.tvMode ? 40 : win.touchMode ? 44 : 34
+                            contentItem: Label {
+                                text: actionButton.text
+                                font: actionButton.font
+                                color: actionButton.chosen ? theme.accentForeground : theme.foreground
+                                horizontalAlignment: Text.AlignHCenter
+                                verticalAlignment: Text.AlignVCenter
                             }
-                        }
-                        onReleased: (mouse) => {
-                            const target = Math.max(0, Math.min(1, mouse.x / Math.max(1, width))) * scrubBar.dur
-                            scrubBar.dragging = false
-                            if (playerLoader.item) playerLoader.item.seekAbsolute(target)
-                            win.wakeOsd()
-                        }
-                    }
-                }
-
-                // Tactile vector transport & volume bar (zero emoji)
-                RowLayout {
-                    Layout.fillWidth: true
-                    spacing: 8
-
-                    // Previous video
-                    Rectangle {
-                        Layout.preferredWidth: 36
-                        Layout.preferredHeight: 36
-                        radius: 18
-                        color: prevMouse.pressed ? "#44FFFFFF" : (prevMouse.containsMouse ? "#28FFFFFF" : "transparent")
-                        scale: prevMouse.pressed ? 0.92 : 1.0
-                        Behavior on scale { NumberAnimation { duration: 80 } }
-                        Image {
-                            anchors.centerIn: parent
-                            width: 18
-                            height: 18
-                            source: backend.themedIcon("qrc:/icons/ui/prev.svg", "#FFFFFF")
-                            sourceSize.width: 36
-                            sourceSize.height: 36
-                            smooth: true
-                        }
-                        MouseArea {
-                            id: prevMouse
-                            anchors.fill: parent
-                            hoverEnabled: true
-                            cursorShape: Qt.PointingHandCursor
-                            onClicked: { backend.playPrevious(); win.wakeOsd() }
-                        }
-                    }
-
-                    // Rewind 10s
-                    Rectangle {
-                        Layout.preferredWidth: 38
-                        Layout.preferredHeight: 36
-                        radius: 18
-                        color: rwMouse.pressed ? "#44FFFFFF" : (rwMouse.containsMouse ? "#28FFFFFF" : "transparent")
-                        scale: rwMouse.pressed ? 0.92 : 1.0
-                        Behavior on scale { NumberAnimation { duration: 80 } }
-                        Image {
-                            anchors.centerIn: parent
-                            width: 22
-                            height: 22
-                            source: backend.themedIcon("qrc:/icons/ui/rewind10.svg", "#FFFFFF")
-                            sourceSize.width: 44
-                            sourceSize.height: 44
-                            smooth: true
-                        }
-                        MouseArea {
-                            id: rwMouse
-                            anchors.fill: parent
-                            hoverEnabled: true
-                            cursorShape: Qt.PointingHandCursor
-                            onClicked: win.seekBy(-10)
-                        }
-                    }
-
-                    // Prominent Play / Pause accent circle
-                    Rectangle {
-                        Layout.preferredWidth: 44
-                        Layout.preferredHeight: 44
-                        radius: 22
-                        color: theme.accent
-                        scale: ppMouse.pressed ? 0.92 : (ppMouse.containsMouse ? 1.06 : 1.0)
-                        Behavior on scale { NumberAnimation { duration: 90 } }
-
-                        Image {
-                            readonly property bool isPaused: playerLoader.item ? playerLoader.item.paused : false
-                            anchors.centerIn: parent
-                            anchors.horizontalCenterOffset: isPaused ? 1 : 0
-                            width: 20
-                            height: 20
-                            source: backend.themedIcon(
-                                isPaused ? "qrc:/icons/ui/play.svg" : "qrc:/icons/ui/pause.svg",
-                                theme.accentForeground
-                            )
-                            sourceSize.width: 40
-                            sourceSize.height: 40
-                            smooth: true
-                        }
-                        MouseArea {
-                            id: ppMouse
-                            anchors.fill: parent
-                            hoverEnabled: true
-                            cursorShape: Qt.PointingHandCursor
+                            background: Rectangle {
+                                color: actionButton.chosen ? theme.accent : theme.colors.selection
+                                radius: backend.tvMode ? 0 : 17
+                            }
                             onClicked: {
-                                if (playerLoader.item) playerLoader.item.togglePause()
-                                win.wakeOsd()
+                                win.secondaryAction = index === 1
+                                win.confirmPlayback()
                             }
-                        }
-                    }
-
-                    // Forward 10s
-                    Rectangle {
-                        Layout.preferredWidth: 38
-                        Layout.preferredHeight: 36
-                        radius: 18
-                        color: ffMouse.pressed ? "#44FFFFFF" : (ffMouse.containsMouse ? "#28FFFFFF" : "transparent")
-                        scale: ffMouse.pressed ? 0.92 : 1.0
-                        Behavior on scale { NumberAnimation { duration: 80 } }
-                        Image {
-                            anchors.centerIn: parent
-                            width: 22
-                            height: 22
-                            source: backend.themedIcon("qrc:/icons/ui/forward10.svg", "#FFFFFF")
-                            sourceSize.width: 44
-                            sourceSize.height: 44
-                            smooth: true
-                        }
-                        MouseArea {
-                            id: ffMouse
-                            anchors.fill: parent
-                            hoverEnabled: true
-                            cursorShape: Qt.PointingHandCursor
-                            onClicked: win.seekBy(10)
-                        }
-                    }
-
-                    // Next video
-                    Rectangle {
-                        Layout.preferredWidth: 36
-                        Layout.preferredHeight: 36
-                        radius: 18
-                        color: nextMouse.pressed ? "#44FFFFFF" : (nextMouse.containsMouse ? "#28FFFFFF" : "transparent")
-                        scale: nextMouse.pressed ? 0.92 : 1.0
-                        Behavior on scale { NumberAnimation { duration: 80 } }
-                        Image {
-                            anchors.centerIn: parent
-                            width: 18
-                            height: 18
-                            source: backend.themedIcon("qrc:/icons/ui/next.svg", "#FFFFFF")
-                            sourceSize.width: 36
-                            sourceSize.height: 36
-                            smooth: true
-                        }
-                        MouseArea {
-                            id: nextMouse
-                            anchors.fill: parent
-                            hoverEnabled: true
-                            cursorShape: Qt.PointingHandCursor
-                            onClicked: { backend.playNext(); win.wakeOsd() }
-                        }
-                    }
-
-                    Row {
-                        Layout.leftMargin: 8
-                        spacing: 4
-                        Label {
-                            text: backend.formatTime(scrubBar.displayPos)
-                            color: "#FFFFFF"
-                            font.family: "monospace"
-                            font.pixelSize: 12
-                            font.weight: Font.DemiBold
-                        }
-                        Label {
-                            text: "/ " + backend.formatTime(playerLoader.item ? playerLoader.item.duration : 0)
-                            color: "#99FFFFFF"
-                            font.family: "monospace"
-                            font.pixelSize: 12
-                        }
-                    }
-
-                    Item { Layout.fillWidth: true }
-
-                    // Captions (CC) pill
-                    Rectangle {
-                        visible: backend.currentCaptionUrl.length > 0
-                        implicitWidth: ccLbl.implicitWidth + 18
-                        Layout.preferredHeight: 30
-                        radius: 15
-                        color: (playerLoader.item && playerLoader.item.subtitlesEnabled) ? theme.accent : (ccMouse.containsMouse ? "#38FFFFFF" : "#22FFFFFF")
-                        border.width: 1
-                        border.color: (playerLoader.item && playerLoader.item.subtitlesEnabled) ? theme.accent : "#33FFFFFF"
-                        Label {
-                            id: ccLbl
-                            anchors.centerIn: parent
-                            text: "CC"
-                            color: (playerLoader.item && playerLoader.item.subtitlesEnabled) ? theme.accentForeground : "#FFFFFF"
-                            font.pixelSize: 11
-                            font.bold: true
-                            font.family: "monospace"
-                        }
-                        MouseArea {
-                            id: ccMouse
-                            anchors.fill: parent
-                            hoverEnabled: true
-                            cursorShape: Qt.PointingHandCursor
-                            onClicked: {
-                                if (playerLoader.item) {
-                                    playerLoader.item.toggleSubtitles()
-                                    win.showHud(playerLoader.item.subtitlesEnabled ? qsTr("Captions On") : qsTr("Captions Off"))
-                                    win.wakeOsd()
-                                }
-                            }
-                        }
-                    }
-
-                    // Quality switcher pill (1080p / 720p / 480p)
-                    Rectangle {
-                        visible: backend.currentQuality > 0
-                        implicitWidth: qualLbl.implicitWidth + 18
-                        Layout.preferredHeight: 30
-                        radius: 15
-                        color: qualMouse.containsMouse ? "#38FFFFFF" : "#22FFFFFF"
-                        border.width: 1
-                        border.color: "#33FFFFFF"
-                        Label {
-                            id: qualLbl
-                            anchors.centerIn: parent
-                            text: backend.currentQuality + "p"
-                            color: "#FFFFFF"
-                            font.pixelSize: 11
-                            font.bold: true
-                            font.family: "monospace"
-                        }
-                        MouseArea {
-                            id: qualMouse
-                            anchors.fill: parent
-                            hoverEnabled: true
-                            cursorShape: Qt.PointingHandCursor
-                            onClicked: win.cycleQuality()
-                        }
-                    }
-
-                    // Playback speed pill (cycles 0.5x .. 2x)
-                    Rectangle {
-                        implicitWidth: speedLbl.implicitWidth + 18
-                        Layout.preferredHeight: 30
-                        radius: 15
-                        color: speedMouse.containsMouse ? "#38FFFFFF" : "#22FFFFFF"
-                        border.width: 1
-                        border.color: (playerLoader.item && Math.abs(playerLoader.item.speed - 1.0) > 0.05) ? theme.accent : "#33FFFFFF"
-                        Label {
-                            id: speedLbl
-                            anchors.centerIn: parent
-                            text: (playerLoader.item ? playerLoader.item.speed : 1.0) + "×"
-                            color: "#FFFFFF"
-                            font.pixelSize: 11
-                            font.bold: true
-                            font.family: "monospace"
-                        }
-                        MouseArea {
-                            id: speedMouse
-                            anchors.fill: parent
-                            hoverEnabled: true
-                            cursorShape: Qt.PointingHandCursor
-                            onClicked: win.stepSpeed(0)
-                        }
-                    }
-
-                    // Mute icon button (vector SVG)
-                    Rectangle {
-                        Layout.preferredWidth: 36
-                        Layout.preferredHeight: 36
-                        radius: 18
-                        color: muteMouse.pressed ? "#44FFFFFF" : (muteMouse.containsMouse ? "#28FFFFFF" : "transparent")
-                        Image {
-                            readonly property bool isMuted: win.muted || (playerLoader.item && playerLoader.item.volume <= 0)
-                            anchors.centerIn: parent
-                            width: 18
-                            height: 18
-                            source: backend.themedIcon(
-                                isMuted ? "qrc:/icons/ui/vol-mute.svg" : "qrc:/icons/ui/vol-high.svg",
-                                "#FFFFFF"
-                            )
-                            sourceSize.width: 36
-                            sourceSize.height: 36
-                            smooth: true
-                        }
-                        MouseArea {
-                            id: muteMouse
-                            anchors.fill: parent
-                            hoverEnabled: true
-                            cursorShape: Qt.PointingHandCursor
-                            onClicked: win.toggleMute()
-                        }
-                    }
-
-                    // Sleek custom volume bar with hover thumb
-                    Item {
-                        id: volBar
-                        Layout.preferredWidth: 88
-                        Layout.preferredHeight: 24
-                        readonly property real volRatio: Math.max(0, Math.min(1, (playerLoader.item ? playerLoader.item.volume : 100) / 100.0))
-
-                        Rectangle {
-                            anchors.left: parent.left
-                            anchors.right: parent.right
-                            anchors.verticalCenter: parent.verticalCenter
-                            height: volMouse.containsMouse || volMouse.pressed ? 6 : 4
-                            radius: height / 2
-                            color: "#4DFFFFFF"
-                            Behavior on height { NumberAnimation { duration: 100 } }
-                            Rectangle {
-                                anchors.left: parent.left
-                                anchors.top: parent.top
-                                anchors.bottom: parent.bottom
-                                width: parent.width * volBar.volRatio
-                                radius: parent.radius
-                                color: theme.accent
-                            }
-                        }
-
-                        Rectangle {
-                            visible: volMouse.containsMouse || volMouse.pressed
-                            width: 12
-                            height: 12
-                            radius: 6
-                            anchors.verticalCenter: parent.verticalCenter
-                            x: Math.max(0, Math.min(parent.width - width, parent.width * volBar.volRatio - width / 2))
-                            color: "#FFFFFF"
-                            border.width: 1.5
-                            border.color: theme.accent
-                        }
-
-                        MouseArea {
-                            id: volMouse
-                            anchors.fill: parent
-                            hoverEnabled: true
-                            cursorShape: Qt.PointingHandCursor
-                            function applyVol(mx) {
-                                const v = Math.round(Math.max(0, Math.min(1, mx / Math.max(1, width))) * 100)
-                                win.muted = (v <= 0)
-                                if (playerLoader.item) playerLoader.item.setVolume(v)
-                                win.wakeOsd()
-                            }
-                            onPressed: (mouse) => applyVol(mouse.x)
-                            onPositionChanged: (mouse) => { if (pressed) applyVol(mouse.x) }
-                        }
-                    }
-
-                    // Fullscreen button (vector SVG)
-                    Rectangle {
-                        Layout.preferredWidth: 36
-                        Layout.preferredHeight: 36
-                        radius: 18
-                        color: fsMouse.pressed ? "#44FFFFFF" : (fsMouse.containsMouse ? "#28FFFFFF" : "transparent")
-                        Image {
-                            anchors.centerIn: parent
-                            width: 18
-                            height: 18
-                            source: backend.themedIcon(
-                                win.visibility === Window.FullScreen ? "qrc:/icons/ui/windowed.svg" : "qrc:/icons/ui/fullscreen.svg",
-                                "#FFFFFF"
-                            )
-                            sourceSize.width: 36
-                            sourceSize.height: 36
-                            smooth: true
-                        }
-                        MouseArea {
-                            id: fsMouse
-                            anchors.fill: parent
-                            hoverEnabled: true
-                            cursorShape: Qt.PointingHandCursor
-                            onClicked: { win.toggleFullscreen(); win.wakeOsd() }
                         }
                     }
                 }
             }
         }
+
+        TvPlayback {
+            id: transport
+            anchors.fill: parent
+            visible: backend.tvMode && backend.playing && !win.playbackFailed && !win.upNextVideo
+            showing: win.osdVisible || !!(player && player.paused)
+            player: playerLoader.item
+            onVolume: delta => win.adjustVolume(delta)
+            onMute: win.toggleMute()
+            onRate: delta => win.stepSpeed(delta)
+            onStop: win.stopAndSave()
+            onStats: win.showStats = !win.showStats
+        }
+
+        Loader {
+            anchors.fill: parent
+            active: !backend.tvMode && backend.playing
+            sourceComponent: win.touchMode ? touchControls : desktopControls
+        }
+        Component { id: desktopControls; DesktopPlayback { host: win; player: playerLoader.item } }
+        Component { id: touchControls; TouchPlayback { host: win; player: playerLoader.item } }
     }
 
     // ─── Keyboard Shortcuts & System Info Overlay ──────────────────────────
-    Popup {
-        id: help
-        objectName: "help"
-        anchors.centerIn: Overlay.overlay
-        modal: true
-        focus: true
-        padding: 24
-        background: Rectangle {
-            color: theme.background
-            border.color: theme.colors.selection
-            radius: theme.radius
+    HelpPopup { id: help; rtl: win.rightToLeft }
+
+    property bool showStats: Qt.application.arguments.indexOf("--stats") >= 0
+    Shortcut { sequence: "F8"; onActivated: win.showStats = !win.showStats }
+    Loader {
+        active: win.showStats && backend.playing && !win.playbackFailed
+        anchors { top: parent.top; left: parent.left; margins: 20 }
+        z: 900
+        sourceComponent: Component { PlaybackStats { player: playerLoader.item } }
+    }
+
+    // Keep pointer controls and their text fields out of the TV scene.
+    Loader {
+        id: desktopDialogs
+        anchors.fill: parent
+        active: !backend.tvMode && !win.standalone
+        sourceComponent: DesktopDialogs { host: win }
+    }
+    readonly property var servicesModal: desktopDialogs.item ? desktopDialogs.item.services : tvServices
+    readonly property var controlCenter: desktopDialogs.item ? desktopDialogs.item.control : tvControl
+
+    TvMenu {
+        id: tvServices
+        objectName: backend.tvMode ? "servicesModal" : ""
+        title: qsTr("Services & Accounts")
+        property string confirmId: ""
+        property string customName: ""
+        property string error: ""
+        footer: error
+        onRowChanged: { confirmId = ""; error = "" }
+        onColumnChanged: confirmId = ""
+        onClosed: { confirmId = ""; customName = ""; error = "" }
+        function provider(svc) {
+            const actions = []
+            if (svc.id === "youtube") {
+                actions.push({label: qsTr("Home"), run: () => { close(); backend.openService(svc.id) }})
+                actions.push({label: qsTr("Sign in"), run: () => { close(); backend.openYouTubeWeb() }})
+            } else {
+                actions.push({label: qsTr("Open"), run: () => { close(); backend.openService(svc.id) }})
+                actions.push({label: svc.enabled ? qsTr("Hide") : qsTr("Show"), run: () => {
+                    backend.toggleService(svc.id)
+                    win.railIndex = backend.services.length + 1
+                }})
+                if (svc.custom) actions.push({
+                    label: confirmId === svc.id ? qsTr("Confirm removal") : qsTr("Remove"),
+                    run: () => {
+                        if (confirmId !== svc.id) { confirmId = svc.id; return }
+                        backend.removeCustomService(svc.id)
+                        win.railIndex = backend.services.length + 1
+                        column = 0
+                    }
+                })
+            }
+            return {label: (svc.enabled ? "✓  " : "   ") + svc.name, actions: actions}
         }
-
-        ColumnLayout {
-            spacing: 8
-            LayoutMirroring.enabled: win.rightToLeft
-            LayoutMirroring.childrenInherit: true
-
-            Repeater {
-                model: [
-                    ["/", qsTr("Search YouTube")],
-                    ["← / → / ↑ / ↓", qsTr("Browse grid or seek 10 s")],
-                    ["Enter", qsTr("Play selected video")],
-                    ["Space", qsTr("Play or pause video")],
-                    ["M", qsTr("Mute or unmute audio")],
-                    ["F", qsTr("Toggle fullscreen")],
-                    ["C", qsTr("Open Control Center")],
-                    ["Esc", qsTr("Stop video or return home")],
-                    ["?", qsTr("Show or hide the shortcuts")],
-                    ["Q", qsTr("Quit")],
-                ]
-                delegate: RowLayout {
-                    required property var modelData
-                    spacing: 24
-                    Label {
-                        text: modelData[0]
-                        font.bold: true
-                        color: theme.accent
-                        Layout.preferredWidth: 110
-                    }
-                    Label {
-                        text: modelData[1]
-                    }
+        function cookie(label, spec) {
+            const active = backend.cookieBrowser === spec
+            return {label: (active ? "✓ " : "") + label, active: active, run: () => {
+                backend.setCookieBrowser(spec)
+                backend.loadCategory(spec ? "Home" : "Trending")
+                win.catIndex = 0
+                searchField.text = ""
+            }}
+        }
+        rows: {
+            if (!visible) return []
+            const list = backend.allServices.map(svc => provider(svc))
+            list.push({label: qsTr("YouTube login"), actions: [
+                cookie(qsTr("Off"), ""), cookie("Chromium", "chromium+gnomekeyring"),
+                cookie("Chrome", "chrome+gnomekeyring"), cookie("Firefox", "firefox")]})
+            list.push({label: qsTr("Custom service"), actions: [{label: error ? qsTr("Retry") : qsTr("Add"), run: () => {
+                if (error && customName) {
+                    error = ""
+                    addressInput.query = ""
+                    addressInput.open()
+                } else {
+                    nameInput.query = ""
+                    nameInput.open()
                 }
-            }
-
-            Rectangle {
-                Layout.fillWidth: true
-                Layout.topMargin: 8
-                Layout.preferredHeight: 1
-                color: theme.colors.selection
-            }
-
-            Label {
-                Layout.topMargin: 4
-                text: backend.hwLabel + "  ·  " + (backend.siriRemoteConnected ? qsTr("Siri Remote") : qsTr("No Remote"))
-                font.family: "monospace"
-                font.pixelSize: 11
-                opacity: 0.6
-            }
+            }}]})
+            return list
+        }
+    }
+    TvSearch {
+        id: nameInput
+        objectName: "serviceName"
+        placeholder: qsTr("Name (e.g. Plex)")
+        onSubmit: text => {
+            tvServices.customName = text
+            addressInput.query = ""
+            Qt.callLater(() => addressInput.open())
+        }
+    }
+    TvSearch {
+        id: addressInput
+        objectName: "serviceAddress"
+        placeholder: qsTr("https://...")
+        symbols: true
+        onClosed: query = ""
+        onSubmit: text => {
+            if (backend.addCustomService(tvServices.customName, text)) {
+                win.railIndex = backend.services.length + 1
+                tvServices.move(backend.allServices.length - 1)
+            } else tvServices.error = qsTr("Check the service address and try again.")
         }
     }
 
-    // ─── Services & Accounts Manager Overlay ───────────────────────────────
-    Popup {
-        id: servicesModal
-        objectName: "servicesModal"
-        anchors.centerIn: Overlay.overlay
-        width: Math.min(win.width - 64, 560)
-        height: Math.min(win.height - 64, 580)
-        modal: true
-        focus: true
-        padding: 22
-        background: Rectangle {
-            color: theme.background
-            border.color: theme.colors.selection
-            radius: theme.radius > 0 ? theme.radius : 12
+    TvMenu {
+        id: tvControl
+        objectName: backend.tvMode || win.standalone ? "controlCenter" : ""
+        title: win.standalone ? "YouTube" : qsTr("Control Center")
+        footer: win.standalone ? "" : backend.hwLabel
+        function mode(name, label) {
+            const active = backend.makaseMode === name
+            return {label: (active ? "✓ " : "") + label, active: active, run: () => backend.switchMakaseMode(name)}
         }
-
-        ColumnLayout {
-            anchors.fill: parent
-            spacing: 14
-
-            RowLayout {
-                Layout.fillWidth: true
-                ColumnLayout {
-                    Layout.fillWidth: true
-                    spacing: 2
-                    Label {
-                        text: qsTr("Services & Accounts")
-                        font.pixelSize: 18
-                        font.weight: Font.Bold
-                    }
-                    Label {
-                        text: qsTr("Toggle streaming services, sign in, or add your own")
-                        font.pixelSize: 12
-                        opacity: 0.65
-                    }
-                }
-                Button {
-                    text: "×"
-                    flat: true
-                    onClicked: servicesModal.close()
-                }
-            }
-
-            ListView {
-                Layout.fillWidth: true
-                Layout.fillHeight: true
-                clip: true
-                spacing: 6
-                model: backend.allServices
-
-                delegate: Rectangle {
-                    id: svcRow
-                    required property var modelData
-                    width: ListView.view.width
-                    height: 52
-                    radius: theme.radius > 0 ? Math.min(theme.radius, 10) : 8
-                    color: theme.colors.lighter_background || theme.colors.selection
-
-                    RowLayout {
-                        anchors.fill: parent
-                        anchors.leftMargin: 12
-                        anchors.rightMargin: 10
-                        spacing: 12
-
-                        Item {
-                            Layout.preferredWidth: 42
-                            Layout.preferredHeight: 24
-                            Image {
-                                anchors.fill: parent
-                                visible: svcRow.modelData.icon && svcRow.modelData.icon.length > 0
-                                source: (svcRow.modelData.icon && svcRow.modelData.icon.length > 0)
-                                        ? backend.themedIcon(svcRow.modelData.icon,
-                                                             svcRow.modelData.enabled === true ? theme.accent : theme.foreground,
-                                                             theme.background)
-                                        : ""
-                                sourceSize.width: 120
-                                sourceSize.height: 60
-                                fillMode: Image.PreserveAspectFit
-                                smooth: true
-                            }
-                            Rectangle {
-                                anchors.centerIn: parent
-                                width: 34
-                                height: 22
-                                radius: 5
-                                visible: !(svcRow.modelData.icon && svcRow.modelData.icon.length > 0)
-                                color: "transparent"
-                                border.width: 1
-                                border.color: svcRow.modelData.enabled === true ? theme.accent : theme.colors.selection
-                                Label {
-                                    anchors.centerIn: parent
-                                    text: svcRow.modelData.badge || "?"
-                                    font.pixelSize: 10
-                                    font.bold: true
-                                    color: svcRow.modelData.enabled === true ? theme.accent : theme.foreground
-                                }
-                            }
-                        }
-
-                        ColumnLayout {
-                            Layout.fillWidth: true
-                            spacing: 1
-                            Label {
-                                text: svcRow.modelData.name
-                                font.pixelSize: 13
-                                font.weight: Font.DemiBold
-                                elide: Text.ElideRight
-                                Layout.fillWidth: true
-                            }
-                            Label {
-                                text: svcRow.modelData.url
-                                font.pixelSize: 11
-                                opacity: 0.55
-                                elide: Text.ElideRight
-                                Layout.fillWidth: true
-                            }
-                        }
-
-                        Button {
-                            visible: svcRow.modelData.id === "youtube"
-                            text: qsTr("Sign in")
-                            flat: true
-                            onClicked: {
-                                servicesModal.close()
-                                backend.openYouTubeWeb()
-                            }
-                        }
-
-                        Button {
-                            text: svcRow.modelData.id === "youtube" ? qsTr("Home") : qsTr("Open")
-                            flat: true
-                            onClicked: {
-                                servicesModal.close()
-                                backend.openService(svcRow.modelData.id)
-                            }
-                        }
-
-                        Button {
-                            visible: svcRow.modelData.custom === true
-                            text: "×"
-                            flat: true
-                            onClicked: backend.removeCustomService(svcRow.modelData.id)
-                        }
-
-                        Rectangle {
-                            Layout.preferredWidth: 40
-                            Layout.preferredHeight: 22
-                            radius: 11
-                            opacity: svcRow.modelData.id === "youtube" ? 0.5 : 1.0
-                            color: svcRow.modelData.enabled === true ? theme.accent : theme.colors.selection
-                            Behavior on color { ColorAnimation { duration: 120 } }
-
-                            Rectangle {
-                                width: 16
-                                height: 16
-                                radius: 8
-                                anchors.verticalCenter: parent.verticalCenter
-                                x: svcRow.modelData.enabled === true ? parent.width - width - 3 : 3
-                                color: svcRow.modelData.enabled === true ? theme.accentForeground : theme.foreground
-                                Behavior on x { NumberAnimation { duration: 120; easing.type: Easing.OutCubic } }
-                            }
-
-                            MouseArea {
-                                anchors.fill: parent
-                                enabled: svcRow.modelData.id !== "youtube"
-                                cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
-                                onClicked: backend.toggleService(svcRow.modelData.id)
-                            }
-                        }
-                    }
-                }
-            }
-
-            Rectangle {
-                Layout.fillWidth: true
-                Layout.preferredHeight: 1
-                color: theme.colors.selection
-            }
-
-            // YouTube browser cookie session selector
-            RowLayout {
-                Layout.fillWidth: true
-                spacing: 8
-
-                Label {
-                    text: qsTr("YouTube login")
-                    font.pixelSize: 12
-                    font.weight: Font.DemiBold
-                    opacity: 0.8
-                }
-
-                Item { Layout.fillWidth: true }
-
-                Repeater {
-                    model: [
-                        { label: qsTr("Off"), spec: "" },
-                        { label: "Chromium", spec: "chromium+gnomekeyring" },
-                        { label: "Chrome", spec: "chrome+gnomekeyring" },
-                        { label: "Firefox", spec: "firefox" }
-                    ]
-                    delegate: Rectangle {
-                        id: cookieOpt
-                        required property var modelData
-                        readonly property bool selected: backend.cookieBrowser === modelData.spec
-                        implicitHeight: 28
-                        implicitWidth: cookieLbl.implicitWidth + 18
-                        radius: 14
-                        color: selected ? theme.accent : (cookieMouse.containsMouse ? theme.colors.selection : (theme.colors.lighter_background || theme.background))
-                        border.width: selected ? 0 : 1
-                        border.color: theme.colors.selection
-
-                        Label {
-                            id: cookieLbl
-                            anchors.centerIn: parent
-                            text: cookieOpt.modelData.label
-                            font.pixelSize: 11
-                            font.weight: cookieOpt.selected ? Font.DemiBold : Font.Normal
-                            color: cookieOpt.selected ? theme.accentForeground : theme.foreground
-                        }
-
-                        MouseArea {
-                            id: cookieMouse
-                            anchors.fill: parent
-                            hoverEnabled: true
-                            cursorShape: Qt.PointingHandCursor
-                            onClicked: {
-                                backend.setCookieBrowser(cookieOpt.modelData.spec)
-                                backend.loadCategory(cookieOpt.modelData.spec.length > 0 ? "Home" : "Trending")
-                            }
-                        }
-                    }
-                }
-            }
-
-            Rectangle {
-                Layout.fillWidth: true
-                Layout.preferredHeight: 1
-                color: theme.colors.selection
-            }
-
-            // Add custom service form
-            RowLayout {
-                Layout.fillWidth: true
-                spacing: 8
-
-                TextField {
-                    id: customNameField
-                    Layout.preferredWidth: 140
-                    placeholderText: qsTr("Name (e.g. Plex)")
-                    font.pixelSize: 12
-                }
-
-                TextField {
-                    id: customUrlField
-                    Layout.fillWidth: true
-                    placeholderText: qsTr("https://...")
-                    font.pixelSize: 12
-                    onAccepted: addCustomBtn.clicked()
-                }
-
-                Button {
-                    id: addCustomBtn
-                    text: qsTr("Add")
-                    highlighted: true
-                    enabled: customNameField.text.trim().length > 0 && customUrlField.text.trim().length > 0
-                    contentItem: Label {
-                        text: addCustomBtn.text
-                        font: addCustomBtn.font
-                        color: theme.accentForeground
-                        horizontalAlignment: Text.AlignHCenter
-                        verticalAlignment: Text.AlignVCenter
-                    }
-                    onClicked: {
-                        if (backend.addCustomService(customNameField.text, customUrlField.text)) {
-                            customNameField.text = ""
-                            customUrlField.text = ""
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    // ─── tvOS Slide-Over Control Center (Audio Output & Makase Modes) ──────
-    Popup {
-        id: controlCenter
-        objectName: "controlCenter"
-        x: win.width - width - 16
-        y: 16
-        width: Math.min(win.width - 32, 360)
-        height: win.height - 32
-        modal: true
-        focus: true
-        padding: 20
-        background: Rectangle {
-            color: theme.background
-            border.color: theme.colors.selection
-            radius: theme.radius > 0 ? Math.min(theme.radius + 4, 16) : 14
-        }
-
-        ColumnLayout {
-            anchors.fill: parent
-            spacing: 16
-
-            RowLayout {
-                Layout.fillWidth: true
-                Label {
-                    text: qsTr("Control Center")
-                    font.pixelSize: 18
-                    font.weight: Font.Bold
-                    Layout.fillWidth: true
-                }
-                Button {
-                    text: "×"
-                    flat: true
-                    onClicked: controlCenter.close()
-                }
-            }
-
-            // Makase Desktop Mode Switcher
-            ColumnLayout {
-                Layout.fillWidth: true
-                spacing: 8
-
-                Label {
-                    text: qsTr("Display Mode")
-                    font.pixelSize: 12
-                    font.weight: Font.DemiBold
-                    opacity: 0.7
-                }
-
-                RowLayout {
-                    Layout.fillWidth: true
-                    spacing: 8
-
-                    Repeater {
-                        model: [
-                            { id: "tv", label: qsTr("TV") },
-                            { id: "desktop", label: qsTr("Desktop") },
-                            { id: "focus", label: qsTr("Focus") }
-                        ]
-                        delegate: Rectangle {
-                            id: modePill
-                            required property var modelData
-                            readonly property bool active: backend.makaseMode === modelData.id
-                            Layout.fillWidth: true
-                            Layout.preferredHeight: 38
-                            radius: theme.radius > 0 ? Math.min(theme.radius, 10) : 8
-                            color: active ? theme.accent : (modeMouse.containsMouse ? theme.colors.selection : (theme.colors.lighter_background || theme.background))
-                            border.width: active ? 0 : 1
-                            border.color: theme.colors.selection
-
-                            Label {
-                                anchors.centerIn: parent
-                                text: modePill.modelData.label
-                                font.pixelSize: 13
-                                font.weight: modePill.active ? Font.DemiBold : Font.Normal
-                                color: modePill.active ? theme.accentForeground : theme.foreground
-                            }
-
-                            MouseArea {
-                                id: modeMouse
-                                anchors.fill: parent
-                                hoverEnabled: true
-                                cursorShape: Qt.PointingHandCursor
-                                onClicked: backend.switchMakaseMode(modePill.modelData.id)
-                            }
-                        }
-                    }
-                }
-            }
-
-            Rectangle {
-                Layout.fillWidth: true
-                Layout.preferredHeight: 1
-                color: theme.colors.selection
-            }
-
-            // PipeWire / Bluetooth Audio Output Switcher (essential for Apple TV HD Bluetooth audio)
-            RowLayout {
-                Layout.fillWidth: true
-                Label {
-                    text: qsTr("Audio Output")
-                    font.pixelSize: 12
-                    font.weight: Font.DemiBold
-                    opacity: 0.7
-                    Layout.fillWidth: true
-                }
-                Button {
-                    text: qsTr("Bluetooth")
-                    flat: true
-                    onClicked: backend.launchBluetoothSettings()
-                }
-                Button {
-                    text: "↻"
-                    flat: true
-                    onClicked: backend.refreshControlCenter()
-                }
-            }
-
-            ListView {
-                Layout.fillWidth: true
-                Layout.fillHeight: true
-                clip: true
-                spacing: 6
-                model: backend.audioSinks
-
-                delegate: Rectangle {
-                    id: sinkRow
-                    required property var modelData
-                    width: ListView.view.width
-                    height: 46
-                    radius: theme.radius > 0 ? Math.min(theme.radius, 10) : 8
-                    color: modelData.active ? theme.accent : (sinkMouse.containsMouse ? theme.colors.selection : (theme.colors.lighter_background || theme.background))
-                    border.width: modelData.active ? 0 : 1
-                    border.color: theme.colors.selection
-
-                    RowLayout {
-                        anchors.fill: parent
-                        anchors.leftMargin: 12
-                        anchors.rightMargin: 12
-                        spacing: 10
-
-                        Label {
-                            text: sinkRow.modelData.bluetooth ? "BT" : "🔊"
-                            font.pixelSize: sinkRow.modelData.bluetooth ? 11 : 14
-                            font.bold: true
-                            font.family: "monospace"
-                            color: sinkRow.modelData.active ? theme.accentForeground : theme.accent
-                        }
-                        Label {
-                            text: sinkRow.modelData.description
-                            font.pixelSize: 12
-                            font.weight: sinkRow.modelData.active ? Font.DemiBold : Font.Normal
-                            color: sinkRow.modelData.active ? theme.accentForeground : theme.foreground
-                            elide: Text.ElideRight
-                            Layout.fillWidth: true
-                        }
-                    }
-
-                    MouseArea {
-                        id: sinkMouse
-                        anchors.fill: parent
-                        hoverEnabled: true
-                        cursorShape: Qt.PointingHandCursor
-                        onClicked: backend.setAudioSink(sinkRow.modelData.name)
-                    }
-                }
-            }
-
-            Rectangle {
-                Layout.fillWidth: true
-                Layout.preferredHeight: 1
-                color: theme.colors.selection
-            }
-
-            // SponsorBlock toggle
-            RowLayout {
-                Layout.fillWidth: true
-                spacing: 10
-                Label {
-                    text: qsTr("SponsorBlock auto-skip")
-                    font.pixelSize: 12
-                    Layout.fillWidth: true
-                }
-                Rectangle {
-                    Layout.preferredWidth: 40
-                    Layout.preferredHeight: 22
-                    radius: 11
-                    color: backend.sponsorBlockEnabled ? theme.accent : theme.colors.selection
-                    Behavior on color { ColorAnimation { duration: 120 } }
-                    Rectangle {
-                        width: 16
-                        height: 16
-                        radius: 8
-                        anchors.verticalCenter: parent.verticalCenter
-                        x: backend.sponsorBlockEnabled ? parent.width - width - 3 : 3
-                        color: backend.sponsorBlockEnabled ? theme.accentForeground : theme.foreground
-                        Behavior on x { NumberAnimation { duration: 120; easing.type: Easing.OutCubic } }
-                    }
-                    MouseArea {
-                        anchors.fill: parent
-                        cursorShape: Qt.PointingHandCursor
-                        onClicked: backend.setSponsorBlockEnabled(!backend.sponsorBlockEnabled)
-                    }
-                }
-            }
-
-            // Quick playback info & Quit
-            RowLayout {
-                Layout.fillWidth: true
-                spacing: 8
-                Label {
-                    text: backend.hwLabel
-                    font.family: "monospace"
-                    font.pixelSize: 11
-                    opacity: 0.65
-                    Layout.fillWidth: true
-                }
-                Button {
-                    text: qsTr("Quit")
-                    flat: true
-                    onClicked: Qt.quit()
-                }
-            }
+        rows: {
+            if (!visible) return []
+            if (win.standalone) return [
+                {label: qsTr("Open YouTube in browser"), actions: [{label: qsTr("Open"), run: () => {
+                    close(); backend.launchYouTubeWeb()
+                }}]},
+                {label: qsTr("SponsorBlock auto-skip"), actions: [{
+                    label: backend.sponsorBlockEnabled ? qsTr("On") : qsTr("Off"),
+                    run: () => backend.setSponsorBlockEnabled(!backend.sponsorBlockEnabled)}]},
+                {label: "YouTube", actions: [{label: qsTr("Quit"), run: () => Qt.quit()}]}
+            ]
+            const list = [
+                {label: qsTr("Display Mode"), actions: [mode("tv", qsTr("TV")), mode("desktop", qsTr("Desktop")), mode("focus", qsTr("Focus"))]},
+                {label: qsTr("Audio Output"), actions: [
+                    {label: qsTr("Refresh"), run: backend.audioBusy ? null : () => backend.refreshControlCenter()},
+                    {label: qsTr("Bluetooth"), run: () => backend.launchBluetoothSettings()}
+                ]}
+            ]
+            if (backend.audioBusy) list[1].label = qsTr("Loading...")
+            else if (backend.audioError) list[1].label = backend.audioError
+            else if (!backend.audioSinks.length) list[1].label = qsTr("No audio output detected")
+            for (const sink of backend.audioSinks)
+                list.push({label: sink.description, actions: [{label: sink.active ? "✓" : qsTr("Select"),
+                    active: sink.active, run: backend.audioBusy || sink.active ? null : () => backend.setAudioSink(sink.name)}]})
+            list.push({label: qsTr("SponsorBlock auto-skip"), actions: [{
+                label: backend.sponsorBlockEnabled ? qsTr("On") : qsTr("Off"),
+                run: () => backend.setSponsorBlockEnabled(!backend.sponsorBlockEnabled)}]})
+            list.push({label: "StreamHub", actions: [{label: qsTr("Quit"), run: () => Qt.quit()}]})
+            return list
         }
     }
 }

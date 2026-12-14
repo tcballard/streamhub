@@ -1,7 +1,11 @@
 #pragma once
 
 #include "cookiereader.h"
+#include "mpvitem.h"
+#include <QPointer>
+#include "../wpe/session.h"
 
+#include <QDeadlineTimer>
 #include <QHash>
 #include <QNetworkAccessManager>
 #include <QNetworkReply>
@@ -9,6 +13,8 @@
 #include <QString>
 #include <QVariantList>
 #include <functional>
+
+struct ResolvedStream;
 
 class Backend : public QObject {
     Q_OBJECT
@@ -23,6 +29,12 @@ class Backend : public QObject {
     Q_PROPERTY(QString activeWebUrl READ activeWebUrl NOTIFY activeServiceChanged)
     Q_PROPERTY(bool webEngineAvailable READ webEngineAvailable CONSTANT)
     Q_PROPERTY(bool searching READ searching NOTIFY searchingChanged)
+    Q_PROPERTY(bool searchActive READ searchActive WRITE setSearchActive NOTIFY searchActiveChanged)
+    Q_PROPERTY(bool searchRetryable READ searchRetryable NOTIFY searchingChanged)
+    Q_PROPERTY(QString searchError READ searchError NOTIFY searchingChanged)
+    Q_PROPERTY(QString submittedQuery READ submittedQuery NOTIFY searchingChanged)
+    Q_PROPERTY(qint64 selectedAt READ selectedAt NOTIFY currentVideoChanged)
+    Q_PROPERTY(bool benchmarkMode READ benchmarkMode CONSTANT)
     Q_PROPERTY(bool playing READ playing NOTIFY playingChanged)
     Q_PROPERTY(QString currentUrl READ currentUrl NOTIFY currentVideoChanged)
     Q_PROPERTY(QString currentVideoStreamUrl READ currentVideoStreamUrl NOTIFY streamReady)
@@ -43,12 +55,15 @@ class Backend : public QObject {
     Q_PROPERTY(QString deviceModel READ deviceModel CONSTANT)
     Q_PROPERTY(QString formFactor READ formFactor CONSTANT)
     Q_PROPERTY(bool siriRemoteConnected READ siriRemoteConnected NOTIFY siriRemoteChanged)
+    Q_PROPERTY(bool youtubeMode READ youtubeMode NOTIFY youtubeModeChanged)
     Q_PROPERTY(bool tvMode READ tvMode WRITE setTvMode NOTIFY tvModeChanged)
     Q_PROPERTY(QString makaseMode READ makaseMode NOTIFY makaseModeChanged)
     Q_PROPERTY(QVariantList audioSinks READ audioSinks NOTIFY audioSinksChanged)
+    Q_PROPERTY(bool audioBusy READ audioBusy NOTIFY audioSinksChanged)
+    Q_PROPERTY(QString audioError READ audioError NOTIFY audioSinksChanged)
 
 public:
-    explicit Backend(QObject *parent = nullptr, const QString &historyPath = {});
+    explicit Backend(QObject *parent = nullptr, const QString &historyPath = {}, QNetworkAccessManager *network = nullptr, bool youtube = false);
     ~Backend() override;
 
     QVariantList results() const { return m_results; }
@@ -62,6 +77,20 @@ public:
     QString activeWebUrl() const { return m_activeWebUrl; }
     bool webEngineAvailable() const { return m_webEngineAvailable; }
     bool searching() const { return m_searching; }
+    bool searchActive() const { return m_searchActive; }
+    void setSearchActive(bool active) {
+        if (m_searchActive == active) return;
+        m_searchActive = active;
+        emit searchActiveChanged();
+    }
+    bool searchRetryable() const { return m_searchRetryable; }
+    QString searchError() const { return m_searchError; }
+    QString submittedQuery() const { return m_activeCategory.isEmpty() ? m_pendingQuery : QString{}; }
+    qint64 selectedAt() const { return m_selectedAt; }
+    bool benchmarkMode() const { return m_benchmark; }
+    Q_INVOKABLE void attachPlayer(MpvItem *player);
+    MpvItem *player() const { return m_player; }
+    uint playbackControls() const;
     bool playing() const { return m_playing; }
     QString currentUrl() const { return m_currentUrl; }
     QString currentVideoStreamUrl() const { return m_currentVideoStreamUrl; }
@@ -84,22 +113,31 @@ public:
     static QString classifyFormFactor(const QString &deviceModel, int chassisType,
                                       const QString &makaseMode, bool siriRemote);
     bool siriRemoteConnected() const { return m_siriRemoteConnected; }
+    bool youtubeMode() const { return m_youtubeMode; }
+    void setYoutubeMode(bool youtube);
     bool tvMode() const { return m_tvMode; }
     QString makaseMode() const { return m_makaseMode; }
     QVariantList audioSinks() const { return m_audioSinks; }
+    bool audioBusy() const { return m_audioBusy; }
+    QString audioError() const { return m_audioError; }
 
+    Q_INVOKABLE QString deleteLastCharacter(const QString &text) const;
+    Q_INVOKABLE void retrySearch();
     Q_INVOKABLE void searchYouTube(const QString &query);
     Q_INVOKABLE void loadCategory(const QString &category);
     Q_INVOKABLE void setCookieBrowser(const QString &spec);
     Q_INVOKABLE void openService(const QString &id);
     Q_INVOKABLE void openYouTubeWeb();
     Q_INVOKABLE void closeWebService();
+    void windowActivated() { m_wpe.parentActivated(); }
     Q_INVOKABLE void toggleService(const QString &id);
     Q_INVOKABLE bool addCustomService(const QString &name, const QString &url, const QString &color = {});
     Q_INVOKABLE void removeCustomService(const QString &id);
     Q_INVOKABLE void playVideo(const QString &url, const QString &title,
                                const QString &channel = {}, const QString &thumbnail = {},
                                double resumeAt = 0.0);
+    bool resumeLatest();
+    Q_INVOKABLE bool refreshFailedStart(bool allowRefresh = true);
     Q_INVOKABLE void retryCurrentVideo();
     Q_INVOKABLE void preResolveVideo(const QString &url);
     Q_INVOKABLE void setPreferredQuality(int height, double currentPosition = 0.0);
@@ -133,7 +171,11 @@ signals:
     void activeCategoryChanged();
     void cookieBrowserChanged();
     void activeServiceChanged();
+    void webNotice(const QString &message);
     void searchingChanged();
+    void searchActiveChanged();
+    void remoteEditing(bool active);
+    void remoteSearchText(const QString &value, bool submit);
     void playingChanged();
     void currentVideoChanged();
     void streamReady(const QString &videoUrl, const QString &audioUrl, const QString &captionUrl);
@@ -142,27 +184,48 @@ signals:
     void sponsorSegmentsChanged();
     void statusMessageChanged();
     void streamErrorChanged();
+    void playbackNotice(const QString &message);
     void resolvingStreamChanged();
     void siriRemoteChanged();
+    void youtubeModeChanged();
     void tvModeChanged();
     void makaseModeChanged();
     void audioSinksChanged();
+    void playbackProgress();
+    void controlsChanged();
     void playbackStateReported(bool playing, bool paused, double durationSec);
     void mprisPlayPause();
     void mprisStop();
     void mprisSeek(double deltaSeconds);
 
 private:
+    void savePlayerProgress();
+    void updatePlayerState();
+    void updateCheckpointClock();
+    QPointer<MpvItem> m_player;
+    const bool m_benchmark = qEnvironmentVariableIsSet("STREAMHUB_BENCH_FILE");
+    qint64 m_checkpointStarted = -1;
+    qint64 m_remainingCheckpointMs = 5000;
+    double m_previousPosition = 0;
     void setStatus(const QString &msg);
+    void cancelSearch();
+    void finishSearch(QNetworkReply *reply);
     void startFastSearch(const QString &query, const QString &cacheKey = {});
-    void startBrowseFeed(const QString &browseId, const QString &label, const QString &cacheKey = {});
+    void startBrowseFeed(const QString &browseId, const QString &label);
     void resolveCurrentVideoStream(const QString &url);
     void ensureVisitorData(std::function<void()> onReady);
     void fetchPlayerForVideo(const QString &url, const QString &videoId);
     void fetchHlsManifest(const QString &url, const QString &videoId,
                           const QString &hlsUrl, const QString &captionUrl);
     void applyResolvedPlayerJson(const QString &url, const QString &videoId, const QByteArray &json);
-    void applyResolvedHls(const QString &videoId, const QByteArray &m3u8, const QString &captionUrl);
+    void applyResolvedHls(const QString &videoId);
+    bool repeatsFailedStart(const ResolvedStream &stream) const;
+    void acceptStream(ResolvedStream stream);
+    void failStream(const QString &error);
+    void rememberPlayer(const QString &id, const QByteArray &body, int expiresInSeconds);
+    bool reusablePlayer(const QString &id);
+    void forgetPlayer(const QString &id);
+    QNetworkReply *requestPlayer(const QString &videoId);
     void setStreamError(const QString &err);
     void setResolvingStream(bool resolving);
     void fetchSponsorSegments(const QString &videoId);
@@ -170,11 +233,12 @@ private:
     void launchWebApp(const QString &id, const QString &url);
     bool detectSiriRemote() const;
     void loadHistory();
-    void saveHistory() const;
+    void saveHistory();
     void loadServices();
-    void saveServices() const;
+    bool saveServices() const;
     void loadFeedCache();
-    void saveFeedCache() const;
+    void rememberFeed(const QString &category, const QVariantList &items);
+    void saveFeedCache();
     void rebuildEnabledServices();
 
     QNetworkAccessManager *m_nam = nullptr;
@@ -182,13 +246,26 @@ private:
     QNetworkReply *m_resolveReply = nullptr;
     QNetworkReply *m_hlsReply = nullptr;
     QNetworkReply *m_visitorReply = nullptr;
+    QString m_preResolveId;
+    qint64 m_selectedAt = 0;
+    bool m_modePending = false;
+    void queryAudioSinks(const QString &switchError = {});
+    QObject m_audioProcesses;
+    bool m_audioBusy = false;
+    QString m_audioError;
     QNetworkReply *m_preResolveReply = nullptr;
     QNetworkReply *m_sponsorReply = nullptr;
     QString m_visitorData;
     QList<std::function<void()>> m_visitorWaiters;
+    QString m_resumePath;
     QString m_historyPath;
+    bool m_historyWritable = false;
+    QByteArray m_historySnapshot;
+    quint64 m_historyInode = 0;
     QString m_servicesPath;
     QString m_feedCachePath;
+    bool m_searchRetryable = false;
+    QString m_searchError;
     QString m_pendingQuery;
     QString m_pendingCacheKey;
     QString m_activeCategory;
@@ -197,14 +274,29 @@ private:
     bool m_authLoaded = false;
     YouTubeAuth m_youtubeAuth;
     int m_maxHeight = 1080;
+    int m_previousQuality = -1; // Only while replacing an active stream.
     int m_preferredQuality = 0; // 0 = Auto (device maxHeight)
-    bool m_sponsorBlockEnabled = true;
-    QHash<QString, QByteArray> m_playerJsonCache;
-    QHash<QString, QByteArray> m_hlsCache;
-    QHash<QString, QString> m_captionCache;
+    bool m_sponsorBlockEnabled = false;
+    struct PlayerResponse {
+        QByteArray json;
+        QDeadlineTimer deadline;
+    };
+    QHash<QString, PlayerResponse> m_playerJsonCache;
+    struct Manifest {
+        QByteArray body;
+        QUrl base;
+        QString captions;
+    };
+    QHash<QString, Manifest> m_hlsCache;
     QStringList m_playerCacheOrder;
     QVariantList m_sponsorSegments;
-    QHash<QString, QVariantList> m_feedCache;
+    struct PublicFeed {
+        QVariantList items;
+        QDeadlineTimer freshUntil; // Disk snapshots start expired.
+    };
+    friend class OmarchyStreamingTests; // Exercise expiry without sleeping.
+    QHash<QString, PublicFeed> m_feedCache;
+    bool m_feedCacheDirty = false;
     QVariantList m_results;
     QVariantList m_history;
     QVariantList m_allServices;
@@ -212,8 +304,12 @@ private:
     QString m_activeServiceId = QStringLiteral("youtube");
     QString m_activeServiceName = QStringLiteral("YouTube");
     QString m_activeWebUrl;
+    QString m_externalServiceId;
+    WpeSession m_wpe;
     bool m_webEngineAvailable = false;
+    bool m_youtubeMode = false;
     bool m_searching = false;
+    bool m_searchActive = false;
     bool m_playing = false;
     QString m_currentUrl;
     QString m_currentVideoStreamUrl;
@@ -228,6 +324,8 @@ private:
     QString m_statusMessage;
     QString m_streamError;
     bool m_resolvingStream = false;
+    bool m_canRefreshOnLoadError = false;
+    struct { QString video, audio; } m_failedStart;
     QString m_hwLabel;
     QString m_deviceModel;
     QString m_formFactor = QStringLiteral("desktop");

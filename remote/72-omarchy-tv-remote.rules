@@ -1,0 +1,4 @@
+# Replace @REMOTE_ADDRESS@ with this TV's paired remote address before staging.
+# Match the Bluetooth HID parent. A generic BlueZ name can also describe a mouse.
+SUBSYSTEM=="hidraw", KERNEL=="hidraw*", SUBSYSTEMS=="hid", KERNELS=="0005:004C:026D.*|0005:05AC:026D.*|0005:0000:0000.*", ATTRS{uevent}==i"*HID_UNIQ=@REMOTE_ADDRESS@*", TAG+="uaccess"
+SUBSYSTEM=="misc", KERNEL=="uinput", TAG+="uaccess"

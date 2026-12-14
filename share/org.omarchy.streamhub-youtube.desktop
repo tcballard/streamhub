@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=YouTube (StreamHub)
+GenericName=Video Player
+Comment=Search YouTube and watch videos in the native StreamHub player
+Exec=streamhub-open --youtube
+TryExec=streamhub-open
+Icon=org.omarchy.streamhub-youtube
+Terminal=false
+Categories=AudioVideo;Video;Player;
+Keywords=StreamHub;YouTube;Video;
+StartupWMClass=org.omarchy.streamhub-youtube

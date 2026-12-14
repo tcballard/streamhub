@@ -1,7 +1,11 @@
 #pragma once
 
 #include <QDBusAbstractAdaptor>
+#include <QDBusMessage>
+#include <QDBusObjectPath>
+#include <QDBusServiceWatcher>
 #include <QObject>
+#include <QPointer>
 #include <QString>
 #include <QVariantMap>
 
@@ -15,9 +19,12 @@ public:
     explicit MediaControl(Backend *backend, QObject *parent = nullptr);
     ~MediaControl() override;
 
+    bool registered() const { return m_registered; }
+    void updateInhibit(bool active);
     void setPlaybackState(bool playing, bool paused, double durationSec = 0.0);
 
 signals:
+    void activateRequested(bool resume);
     void playPauseRequested();
     void stopRequested();
     void nextRequested();
@@ -25,10 +32,10 @@ signals:
     void seekRequested(double deltaSeconds);
 
 private:
-    void updateInhibit(bool active);
+    void publishState();
     void emitMprisPropertiesChanged(const QVariantMap &changed);
 
-    Backend *m_backend = nullptr;
+    QPointer<Backend> m_backend;
     MprisPlayerAdaptor *m_playerAdaptor = nullptr;
     bool m_registered = false;
     bool m_playing = false;
@@ -36,9 +43,37 @@ private:
     double m_durationSec = 0.0;
     quint32 m_inhibitCookie = 0;
     bool m_inhibited = false;
+    bool m_inhibitPending = false;
+    bool m_inhibitRequested = false;
+    QString m_lastStatus = QStringLiteral("Stopped");
+    QVariantMap m_lastMetadata;
+    QVariantMap m_lastCapabilities;
 
     friend class MprisRootAdaptor;
     friend class MprisPlayerAdaptor;
+};
+
+class TvActivationAdaptor : public QDBusAbstractAdaptor {
+    Q_OBJECT
+    Q_CLASSINFO("D-Bus Interface", "org.omarchy.StreamHub")
+    Q_PROPERTY(uint SearchSession READ searchSession)
+    Q_PROPERTY(uint PlaybackControls READ playbackControls)
+public:
+    TvActivationAdaptor(QObject *parent, Backend *backend, const QDBusConnection &bus);
+    uint searchSession() const;
+    uint playbackControls() const;
+public slots:
+    void Activate(bool resume);
+    void ActivateApp(bool youtube, bool resume);
+    void ActivateTV(bool youtube, bool resume);
+    bool RemoteEditing(uint session, bool active, const QDBusMessage &request);
+    bool SearchText(uint session, const QString &value, bool submit, const QDBusMessage &request);
+private:
+    void resetSearch();
+    void forgetEditor(const QString &sender);
+    QPointer<Backend> m_backend;
+    QDBusServiceWatcher m_editors;
+    uint m_session;
 };
 
 class MprisRootAdaptor : public QDBusAbstractAdaptor {
@@ -47,8 +82,8 @@ class MprisRootAdaptor : public QDBusAbstractAdaptor {
     Q_PROPERTY(bool CanQuit READ canQuit CONSTANT)
     Q_PROPERTY(bool CanRaise READ canRaise CONSTANT)
     Q_PROPERTY(bool HasTrackList READ hasTrackList CONSTANT)
-    Q_PROPERTY(QString Identity READ identity CONSTANT)
-    Q_PROPERTY(QString DesktopEntry READ desktopEntry CONSTANT)
+    Q_PROPERTY(QString Identity READ identity)
+    Q_PROPERTY(QString DesktopEntry READ desktopEntry)
     Q_PROPERTY(QStringList SupportedUriSchemes READ supportedUriSchemes CONSTANT)
     Q_PROPERTY(QStringList SupportedMimeTypes READ supportedMimeTypes CONSTANT)
 
@@ -56,16 +91,16 @@ public:
     explicit MprisRootAdaptor(MediaControl *parent);
 
     bool canQuit() const { return true; }
-    bool canRaise() const { return false; }
+    bool canRaise() const { return true; }
     bool hasTrackList() const { return false; }
-    QString identity() const { return QStringLiteral("StreamHub"); }
-    QString desktopEntry() const { return QStringLiteral("streamhub"); }
+    QString identity() const;
+    QString desktopEntry() const;
     QStringList supportedUriSchemes() const { return {"http", "https"}; }
     QStringList supportedMimeTypes() const { return {"video/mp4", "video/webm"}; }
 
 public slots:
     void Quit();
-    void Raise() {}
+    void Raise();
 };
 
 class MprisPlayerAdaptor : public QDBusAbstractAdaptor {
@@ -89,19 +124,19 @@ public:
     explicit MprisPlayerAdaptor(MediaControl *parent);
 
     QString playbackStatus() const;
-    double rate() const { return 1.0; }
-    void setRate(double) {}
+    double rate() const;
+    void setRate(double);
     QVariantMap metadata() const;
-    double volume() const { return 1.0; }
-    void setVolume(double) {}
-    qlonglong position() const { return 0; }
-    double minimumRate() const { return 1.0; }
-    double maximumRate() const { return 1.0; }
+    double volume() const;
+    void setVolume(double);
+    qlonglong position() const;
+    double minimumRate() const { return 0.5; }
+    double maximumRate() const { return 2.0; }
     bool canGoNext() const;
     bool canGoPrevious() const;
-    bool canPlay() const { return true; }
-    bool canPause() const { return true; }
-    bool canSeek() const { return true; }
+    bool canPlay() const;
+    bool canPause() const;
+    bool canSeek() const;
     bool canControl() const { return true; }
 
 public slots:
@@ -112,6 +147,7 @@ public slots:
     void Stop();
     void Play();
     void Seek(qlonglong offsetUsec);
+    void SetPosition(const QDBusObjectPath &trackId, qlonglong positionUsec);
 
 private:
     MediaControl *m_control = nullptr;

@@ -1,0 +1,11 @@
+#!/bin/bash
+set -eu
+cd "$(dirname "$0")/.."
+d=build/benchmark
+cmake -S . -B "$d" -G Ninja -DCMAKE_BUILD_TYPE=Release
+for jobs in 6 8 12; do
+  echo "jobs=$jobs"
+  time cmake --build "$d" --clean-first -j "$jobs"
+  rm "$d/CMakeFiles/streamhub_core.dir/src/backend.cpp.o"
+  time cmake --build "$d" -j "$jobs"
+done

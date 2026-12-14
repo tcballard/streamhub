@@ -1,0 +1,250 @@
+#!/usr/bin/env python3
+"""Qt Quick + libmpv on isolated software EGL or a private Wayland render node."""
+import argparse
+from contextlib import contextmanager
+import json
+import os
+from pathlib import Path
+import re
+import selectors
+import statistics
+import subprocess as sp
+import sys
+import tempfile
+import time
+
+root = Path(__file__).resolve().parents[1]
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(root/'tests'))
+from host_metrics import process_sample, render_stats, thread_report, thread_sample
+
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument('check', choices=('launch', 'idle', 'playback', 'bench', 'ui'))
+parser.add_argument('--youtube', action='store_true', help='measure the standalone native YouTube launcher')
+parser.add_argument('--render-node', type=Path, help='run bench on a render-only DRM node inside private Sway')
+parser.add_argument('--threads', action='store_true', help='sample per-thread CPU for the benchmark child')
+parser.add_argument('--seconds', type=int, default=0, help='bench length (17–7200 s) or omit for 15.5 s')
+parser.add_argument('--clip', type=Path, default=Path.home()/'.local/state/orch-dev/720.mp4')
+parser.add_argument('--build', type=Path, default=root/'build/tv')
+parser.add_argument('--out', type=Path, required=True)
+args = parser.parse_args()
+if args.threads and args.check != 'bench':
+    parser.error('--threads requires bench')
+if args.seconds and not 17 <= args.seconds <= 7200:
+    parser.error('use 17–7200 seconds')
+out = args.out.resolve()
+out.mkdir(mode=0o700, parents=True, exist_ok=True)
+build = args.build.resolve()
+clip = args.clip.resolve()
+entry = build/('streamhub-youtube' if args.youtube else 'streamhub')
+if args.check in ('playback', 'bench') and not clip.is_file():
+    parser.error('missing local clip')
+if args.render_node:
+    node = args.render_node.resolve()
+    if (args.check != 'bench' or node.parent != Path('/dev/dri') or
+            not re.fullmatch('renderD[0-9]+', node.name) or not node.is_char_device()):
+        parser.error('bench needs a render-only device such as /dev/dri/renderD128')
+elif not (root/'build/headless/platforms/libtvtest.so').exists():
+    parser.error('build the test-only QPA plugin first')
+
+
+@contextmanager
+def private_compositor(home):
+    # No session credentials, host display, input devices, audio or browser.
+    # The benchmark path disables MPRIS and opens only the supplied clip.
+    config = home/'sway.conf'
+    config.write_text('output * mode 1280x720\nxwayland disable\ndefault_border none\n')
+    null = home/'alsa.conf'
+    null.touch()
+    env = dict(HOME=str(home), PATH='/usr/bin:/bin', LC_ALL='C.UTF-8',
+               XDG_RUNTIME_DIR=str(home), WLR_RENDERER='gles2',
+               WLR_RENDER_DRM_DEVICE=str(node), WLR_BACKENDS='headless',
+               WLR_HEADLESS_OUTPUTS='1', WLR_LIBINPUT_NO_DEVICES='1',
+               DBUS_SESSION_BUS_ADDRESS='unix:path='+str(home/'no-bus'),
+               DBUS_SYSTEM_BUS_ADDRESS='unix:path='+str(home/'no-system'),
+               PULSE_SERVER='unix:'+str(home/'silent'), ALSA_CONFIG_PATH=str(null),
+               QT_QPA_PLATFORM='wayland', STREAMHUB_FORM_FACTOR='tv')
+    with sp.Popen(['sway', '-c', config], env=env, cwd=home, stdin=sp.DEVNULL,
+                  stdout=sp.DEVNULL, stderr=sp.DEVNULL) as sway:
+        try:
+            deadline = time.monotonic()+8
+            while True:
+                socket = next((s for s in home.glob('wayland-*') if s.is_socket()), None)
+                if socket:
+                    env['WAYLAND_DISPLAY'] = socket.name
+                    break
+                if sway.poll() is not None or time.monotonic() > deadline:
+                    raise RuntimeError('could not start the private compositor')
+                time.sleep(.05)
+            yield env
+        finally:
+            if sway.poll() is None:
+                sway.terminate()
+                try:
+                    sway.wait(timeout=3)
+                except sp.TimeoutExpired:
+                    sway.kill()
+
+
+def measure_idle(env):
+    shot = out/'idle.png'
+    shot.unlink(missing_ok=True)
+    env.update(OMARCHY_LOOK_SIZE='1280x720', OMARCHY_LOOK_DELAY_MS='9000',
+               OMARCHY_LOOK_SCREENSHOT=str(shot))
+    with tempfile.TemporaryFile() as log, sp.Popen([entry, '--tv'], env=env,
+                                                    stderr=log, stdout=sp.DEVNULL) as proc:
+        try:
+            deadline = time.monotonic() + 12
+            while b'tvtest-first-swap' not in os.pread(log.fileno(), 65536, 0):
+                if proc.poll() is not None or time.monotonic() > deadline:
+                    raise RuntimeError('no UI swap for idle test')
+                time.sleep(.025)
+            time.sleep(1)
+            samples = [process_sample(proc.pid)]
+            for _ in range(6):
+                time.sleep(1)
+                samples.append(process_sample(proc.pid))
+            if proc.wait(timeout=15) or not shot.is_file():
+                raise RuntimeError('idle capture or clean exit failed')
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait()
+    a, b = samples[0], samples[-1]
+    seconds = b['clock']-a['clock']
+    result = dict(seconds=round(seconds, 2), threads=b['threads'],
+                  cpu_pct=round((b['ticks']-a['ticks'])*100/os.sysconf('SC_CLK_TCK')/seconds, 2),
+                  median_pss_mib=round(statistics.median(s['pss_kib'] for s in samples) / 1024, 1),
+                  median_mib=round(statistics.median(s['rss_kib'] for s in samples) / 1024, 1))
+    print(json.dumps(result))
+    (out/'idle.json').write_text(json.dumps(dict(result=result, samples=samples))+'\n')
+
+
+def run(env):
+    if args.check == 'idle':
+        return measure_idle(env)
+    if args.check in ('ui', 'playback'):
+        env['TV_SHOTS'] = str(out)
+        cases = ['providerLayouts', 'thumbnailRecovery', 'providerSearchSwitch', 'mirroredShelf', 'browse', 'customServiceRoundTrip', 'shelf', 'searchAndRecovery', 'historyProtection', 'historyFocus', 'navigationTiming']
+        if args.check == 'playback':
+            cases = ['touchPlayback', 'playback', 'captionsAndResume', 'refreshFailedStart', 'mediaServerRefusal', 'retryAndMenuResume', 'queueControls', 'qualityRetainsPlaybackState', 'qualityRefreshFailure', 'desktopAndTvModes']
+            env['TV_TEST_CLIP'] = str(clip)
+            env['QSG_INFO'] = '1'
+        sp.run([build/'tv_ui', *cases], env=env, check=True, timeout=120)
+        return
+    if args.check == 'launch':
+        times = []
+        for i in range(10):
+            # OMARCHY_LOOK_SCREENSHOT suppresses network fetches and requests
+            # an orderly exit. Its capture delay is excluded from first swap.
+            env.update(OMARCHY_LOOK_SIZE='1280x720', OMARCHY_LOOK_DELAY_MS='100',
+                       OMARCHY_LOOK_SCREENSHOT=str(out/'launch.png'))
+            (out/'launch.png').unlink(missing_ok=True)
+            start = time.monotonic_ns() // 1000
+            result = sp.run([entry, '--tv'], env=env, check=True, timeout=15,
+                            stdout=sp.DEVNULL, stderr=sp.PIPE)
+            swap = re.search(rb'tvtest-first-swap (\d+)', result.stderr)
+            if not swap or not (out/'launch.png').is_file():
+                raise RuntimeError('missing swap or screenshot')
+            times.append((int(swap[1]) - start) / 1000)
+            print('launch', i + 1, times[-1], 'ms', flush=True)
+        print('first_ms', times[0], 'repeat_median_ms', statistics.median(times[1:]))
+        (out/'launch.json').write_text(json.dumps(times)+'\n')
+        return
+    env.update(STREAMHUB_BENCH_FILE=str(clip), STREAMHUB_BENCH_SECONDS=str(args.seconds),
+               STREAMHUB_STATS='1')
+    log = out / f'{clip.stem}-{args.seconds}.jsonl'
+    started = time.monotonic()
+    with log.open('w') as f, sp.Popen([entry, '--tv', '--stats'], env=env,
+                                      stderr=sp.PIPE, stdout=sp.DEVNULL, text=True) as proc:
+        selector = selectors.DefaultSelector()
+        selector.register(proc.stderr, selectors.EVENT_READ)
+        count = 0
+        threads = []
+        try:
+            while True:
+                if time.monotonic() - started > (args.seconds or 16) + 30 or not selector.select(15):
+                    raise RuntimeError('benchmark stalled')
+                line = proc.stderr.readline()
+                if not line:
+                    break
+                if not line.startswith('streamhub-stats '):
+                    continue
+                sample = json.loads(line.split(' ', 1)[1])
+                if args.render_node and sample['frames'] > 0:
+                    sample['drm_ns'] = render_stats(proc.pid, node)
+                    if count % 30 == 3:
+                        sample['pss_kib'] = process_sample(proc.pid)['pss_kib']
+                print(json.dumps(sample), file=f, flush=True)
+                count += 1
+                if args.threads and sample['frames'] > 0 and sample.get('height'):
+                    threads.append(thread_sample(proc.pid))
+                if count == 3 or count % 30 == 0:
+                    print('seconds', sample['elapsed_ms']//1000, 'frames', sample['frames'],
+                          'RSS MiB', sample['rss_mib'], flush=True)
+            if proc.wait(timeout=10) or count < (args.seconds or 15)*.85 or sample['frames'] <= 0:
+                raise RuntimeError('incomplete benchmark')
+        finally:
+            selector.close()
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait()
+    if args.threads:
+        report = thread_report(threads)
+        log.with_suffix('.threads.json').write_text(json.dumps(report, indent=2)+'\n')
+    samples = [json.loads(line) for line in log.read_text().splitlines()]
+    ready = [s for s in samples if s['frames'] > 0 and s.get('height')]
+    if len(ready) < 5:
+        raise RuntimeError('insufficient playback')
+    a, b = ready[0], ready[-1]
+    steps = [y['frames'] - x['frames'] for x, y in zip(ready, ready[1:])]
+    # mpv resets per-file counters as the local fixture loops. Sampling may
+    # miss drops between the last sample and the end of a loop.
+    def observed(key):
+        last = total = 0
+        for sample in ready:
+            if sample.get(key, '') == '':
+                continue
+            current = int(sample[key])
+            total += current - last if current >= last else current
+            last = current
+        return total
+    info = dict(first_ms=b['first_ms'], seconds=b['elapsed_ms']/1000,
+        fps=round(1000*(b['frames']-a['frames'])/(b['elapsed_ms']-a['elapsed_ms']), 2),
+        observed_render_drops=observed('frame-drop-count'), observed_decoder_drops=observed('decoder-frame-drop-count'),
+        peak_mib=max(s['rss_mib'] for s in ready), cpu=round(statistics.mean(s['cpu'] for s in ready)),
+        decoder=b['hwdec-current'], stalled_samples=sum(step <= 0 for step in steps))
+    # libmpv reports the main demuxer's current packets. Exclude samples
+    # before the asynchronous properties arrive and at loop boundaries.
+    sizes = [(int(s['total-bytes']), int(s['fw-bytes'])) for s in ready
+             if s.get('total-bytes') and s.get('fw-bytes')]
+    if sizes:
+        mib = 1024 * 1024
+        info['peak_packets_mib'] = round(max(total for total, _ in sizes) / mib, 2)
+        info['peak_rewind_mib'] = round(max(total - forward for total, forward in sizes) / mib, 2)
+    if args.render_node:
+        engines = {}
+        for x, y in zip(ready, ready[1:]):
+            for client in x['drm_ns'].keys() & y['drm_ns'].keys():
+                old, new = x['drm_ns'][client], y['drm_ns'][client]
+                for key in old.keys() & new.keys():
+                    engines[key] = engines.get(key, 0) + max(0, new[key]-old[key])
+        info['engine_pct'] = {key: round(ns / (b['elapsed_ms']-a['elapsed_ms']) / 10000, 2)
+                              for key, ns in engines.items()}
+    print(json.dumps(info))
+    log.with_suffix('.summary.json').write_text(json.dumps(info, indent=2)+'\n')
+    if min(steps) <= 0:
+        raise RuntimeError('frame count stopped advancing')
+
+
+with tempfile.TemporaryDirectory() as home:
+    if args.render_node:
+        with private_compositor(Path(home)) as env:
+            run(env)
+        raise SystemExit(0)
+    env = {k: v for k, v in os.environ.items() if not k.startswith(('STREAMHUB_', 'OMARCHY_', 'XDG_', 'QT_', 'QML_', 'QSG_', 'DBUS_'))
+           and k not in ('WAYLAND_DISPLAY', 'DISPLAY', 'HYPRLAND_INSTANCE_SIGNATURE')}
+    env.update(HOME=home, XDG_RUNTIME_DIR=home, QT_PLUGIN_PATH=str(root/'build/headless'),
+               QT_QPA_PLATFORM='tvtest', EGL_PLATFORM='surfaceless', LIBGL_ALWAYS_SOFTWARE='1',
+               LP_NUM_THREADS='5', QSG_RENDER_LOOP='basic', STREAMHUB_FORM_FACTOR='tv')
+    run(env)

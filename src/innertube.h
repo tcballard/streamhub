@@ -3,6 +3,7 @@
 #include "cookiereader.h"
 
 #include <QByteArray>
+#include <QUrl>
 #include <QString>
 #include <QVariantList>
 
@@ -13,6 +14,7 @@ struct ResolvedStream {
     QString captionUrl;
     QList<int> availableHeights;
     int selectedHeight = 0;
+    int expiresInSeconds = -1; // Missing lifetime. Zero means do not reuse.
     QString error;
 
     bool ok() const { return !videoUrl.isEmpty() || !hlsUrl.isEmpty(); }
@@ -29,8 +31,9 @@ public:
     static QByteArray buildPlayerPayload(const QString &videoId, const QString &visitorData = {});
     static QByteArray buildBrowsePayload(const QString &browseId);
     static QByteArray buildSearchPayload(const QString &query);
-    static ResolvedStream parsePlayerJson(const QByteArray &json, int maxHeight);
+    static ResolvedStream parsePlayerJson(const QByteArray &json, int maxHeight, bool preferAvc = false);
     static ResolvedStream parseHlsManifest(const QByteArray &m3u8, int maxHeight,
-                                           const QString &captionUrl = {});
+                                           const QString &captionUrl = {}, const QUrl &base = {},
+                                           bool preferAvc = false);
     static QVariantList parseBrowseJson(const QByteArray &json, int limit = 20);
 };

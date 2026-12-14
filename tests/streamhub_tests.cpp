@@ -1,5 +1,15 @@
+#include <cstring>
+#include <sys/stat.h>
+#ifdef __linux__
+#include <cerrno>
+#include <sys/socket.h>
+#include <sys/un.h>
+#include <unistd.h>
+#endif
+#include <QDBusConnection>
 #include <QDir>
 #include <QFile>
+#include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QLocalServer>
@@ -10,17 +20,120 @@
 #include <QQuickStyle>
 #include <QQuickWindow>
 #include <QRegularExpression>
+#include <QScopeGuard>
 #include <QTemporaryDir>
 #include <QtTest>
 
 #include "backend.h"
+#include "deviceprofile.h"
+#include "tvprofile.h"
+#include "waylandidle.h"
+#include "../remote/gen1.h"
 #include "cookiereader.h"
 #include "innertube.h"
+#include "mediacontrol.h"
 #include "mpvitem.h"
 #include "theme.h"
 #include "translator.h"
 
 namespace {
+// Some restricted sessions allow socket creation but deny bind(2). Only
+// skip when an independent system call is refused in our own scratch folder.
+bool unixSocketsBlocked() {
+#ifdef __linux__
+    QTemporaryDir dir;
+    sockaddr_un address{};
+    address.sun_family = AF_UNIX;
+    const auto path = QFile::encodeName(dir.filePath("probe"));
+    if (!dir.isValid() || path.size() >= qsizetype(sizeof(address.sun_path))) return false;
+    std::memcpy(address.sun_path, path.constData(), path.size());
+    const int fd = ::socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+    if (fd < 0) return errno == EPERM || errno == EACCES;
+    const bool denied = ::bind(fd, reinterpret_cast<sockaddr *>(&address), sizeof(address)) < 0
+        && (errno == EPERM || errno == EACCES);
+    ::close(fd);
+    return denied;
+#else
+    return false;
+#endif
+}
+
+// Complete one request at a time, without DNS, cookies or a network connection.
+class PlayerReply : public QNetworkReply {
+public:
+    explicit PlayerReply(const QNetworkRequest &request, QObject *parent) : QNetworkReply(parent) {
+        setRequest(request);
+        setUrl(request.url());
+        open(ReadOnly | Unbuffered);
+    }
+    void abort() override {
+        if (isFinished()) return;
+        setError(OperationCanceledError, "aborted");
+        setFinished(true);
+        emit finished();
+    }
+    void announceLength(qint64 size) {
+        setHeader(QNetworkRequest::ContentLengthHeader, size);
+        emit metaDataChanged();
+    }
+    void httpError(int status) {
+        setAttribute(QNetworkRequest::HttpStatusCodeAttribute, status);
+        setError(status >= 500 ? UnknownServerError : UnknownContentError, "fixture");
+        setFinished(true);
+        emit finished();
+    }
+    void appendChunk(const QByteArray &bytes) {
+        if (isFinished()) return;
+        m_data += bytes;
+        emit readyRead();
+    }
+    void deliver(QByteArray bytes) {
+        if (isFinished()) return;
+        if (m_data.isEmpty()) m_data = std::move(bytes);
+        else m_data += bytes;
+        setFinished(true);
+        emit readyRead();
+        emit finished();
+    }
+    qint64 bytesAvailable() const override { return m_data.size() + QNetworkReply::bytesAvailable(); }
+protected:
+    qint64 readData(char *dest, qint64 size) override {
+        if (m_data.isEmpty()) return -1;
+        size = qMin(size, qint64(m_data.size()));
+        std::memcpy(dest, m_data.constData(), size);
+        m_data.remove(0, size);
+        return size;
+    }
+private:
+    QByteArray m_data;
+};
+
+class PlayerNetwork : public QNetworkAccessManager {
+public:
+    QList<PlayerReply *> requests;
+    QNetworkReply *createRequest(Operation, const QNetworkRequest &req, QIODevice *) override {
+        auto *reply = new PlayerReply(req, this);
+        requests.append(reply);
+        return reply;
+    }
+};
+
+QByteArray feedFixture(int group, int rows = 1) {
+    QJsonArray results;
+    for (int i = 0; i < rows; ++i) {
+        const auto id = QString::number(10000000000LL + group * 20 + i);
+        results.append(QJsonObject{{"videoRenderer", QJsonObject{
+            {"videoId", id}, {"title", QJsonObject{{"simpleText", "Clip " + id}}},
+            {"trackingParams", QString(2600, 'x')}}}});
+    }
+    return QJsonDocument(QJsonObject{{"contents", results}}).toJson(QJsonDocument::Compact);
+}
+
+// Atomic QSaveFile commits replace the file, even when its bytes are unchanged.
+quint64 cacheInode(const QString &path) {
+    struct stat info{};
+    return ::stat(QFile::encodeName(path).constData(), &info) == 0 ? info.st_ino : 0;
+}
 
 bool write(const QString &path, const QByteArray &contents) {
     QFile file(path);
@@ -176,7 +289,9 @@ private slots:
     }
 
     void parseSearchJsonExtractsVideos() {
-        Backend backend;
+        QTemporaryDir profile;
+        QVERIFY(profile.isValid());
+        Backend backend(nullptr, profile.filePath("history.json"));
         const QByteArray sample =
             "{\"entries\":["
             "{\"id\":\"dQw4w9WgXcQ\",\"title\":\"Test Video One\",\"channel\":\"Channel A\",\"duration_string\":\"3:32\",\"view_count\":1250000,\"url\":\"https://www.youtube.com/watch?v=dQw4w9WgXcQ\"},"
@@ -253,10 +368,1031 @@ private slots:
         QCOMPARE(homeList.first().toMap().value("views").toString(), QString("250K views"));
     }
 
+    void directLauncherUsesPublicDefaultsAndHonoursSavedSettings() {
+        QTemporaryDir profile;
+        PlayerNetwork network;
+        QVERIFY(profile.isValid());
+        const auto history = profile.filePath("history.json");
+        {
+            Backend native(nullptr, history, &network, true);
+            QVERIFY(native.youtubeMode());
+            QVERIFY(native.cookieBrowser().isEmpty());
+            QVERIFY(!native.sponsorBlockEnabled());
+            QVERIFY(!native.webEngineAvailable());
+            native.setSponsorBlockEnabled(true);
+            native.setCookieBrowser("fixture");
+        }
+        Backend reopened(nullptr, history, &network, true);
+        QVERIFY(reopened.sponsorBlockEnabled());
+        QCOMPARE(reopened.cookieBrowser(), "fixture");
+        reopened.setYoutubeMode(false);
+        reopened.setYoutubeMode(true);
+        QCOMPARE(reopened.cookieBrowser(), "fixture");
+        QCOMPARE(network.requests.size(), 0);
+    }
+
+    void emptyResultsDoNotShowStaleVideos() {
+        QTemporaryDir profile;
+        PlayerNetwork network;
+        QVERIFY(write(profile.filePath("feeds.json"),
+            "{\"Trending\":[{\"title\":\"old\"}],\"Home:old\":[{\"title\":\"private\"}]}"));
+        Backend backend(nullptr, profile.filePath("history.json"), &network, true);
+        backend.loadCategory("Trending");
+        QCOMPARE(backend.results().size(), 1);
+        network.requests.last()->deliver("{\"contents\":[]}");
+        QVERIFY(backend.results().isEmpty());
+        QVERIFY(!backend.searchRetryable());
+        backend.loadCategory("Trending");
+        network.requests.last()->deliver("<html>broken</html>");
+        QVERIFY(backend.searchRetryable());
+        QCOMPARE(backend.results().size(), 1);
+        backend.searchYouTube("another query");
+        QCOMPARE(backend.submittedQuery(), "another query");
+        network.requests.last()->deliver("<html>broken</html>");
+        QVERIFY(backend.searchRetryable());
+        QVERIFY(backend.results().isEmpty());
+        QCOMPARE(backend.submittedQuery(), "another query");
+        backend.loadCategory("Tech");
+        QVERIFY(backend.submittedQuery().isEmpty());
+        network.requests.last()->deliver("{\"contents\":[{\"videoRenderer\":{\"videoId\":\"abcdefghijk\",\"title\":{\"simpleText\":\"fresh\"}}}]}");
+        QFile feeds(profile.filePath("feeds.json"));
+        QVERIFY(feeds.open(QFile::ReadOnly));
+        const auto data = feeds.readAll();
+        QVERIFY(data.contains("fresh"));
+        QVERIFY(!data.contains("private"));
+    }
+
+    void publicCategoryRevisitsAvoidRequestsAndWrites() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        PlayerNetwork network;
+        Backend backend(nullptr, dir.filePath("history.json"), &network, true);
+        const auto path = dir.filePath("feeds.json");
+        const QStringList categories{"Trending", "Tech", "Music", "Gaming", "News", "Science"};
+        QList<QByteArray> replies;
+        for (int i = 0; i < categories.size(); ++i) {
+            replies.append(feedFixture(i, 20));
+            backend.loadCategory(categories[i]);
+            QCOMPARE(network.requests.size(), i + 1);
+            network.requests.last()->deliver(replies.last());
+            QCOMPARE(backend.results().size(), 20);
+        }
+        QVERIFY(cacheInode(path));
+        QVERIFY(!(QFile::permissions(path) & (QFile::ReadGroup | QFile::ReadOther)));
+        QSignalSpy changes(&backend, &Backend::resultsChanged);
+        QSignalSpy states(&backend, &Backend::searchingChanged);
+        int posts = 0, writes = 0;
+        QElapsedTimer elapsed;
+        elapsed.start();
+        for (int i = 0; i < 120; ++i) {
+            const int group = i % categories.size();
+            const auto before = cacheInode(path);
+            const auto requests = network.requests.size();
+            backend.loadCategory(categories[group]);
+            if (network.requests.size() > requests) {
+                ++posts;
+                network.requests.last()->deliver(replies[group]);
+            }
+            if (cacheInode(path) != before) ++writes;
+            QCOMPARE(backend.activeCategory(), categories[group]);
+            QVERIFY(!backend.searching() && backend.searchError().isEmpty());
+            QCOMPARE(backend.results().size(), 20);
+            QCOMPARE(backend.results().first().toMap().value("id").toString(), QString::number(10000000000LL + group * 20));
+        }
+        qInfo("120 public category revisits, %d requests, %d disk writes, %lld us including checks",
+              posts, writes, static_cast<long long>(elapsed.nsecsElapsed() / 1000));
+        QCOMPARE(posts, 0);
+        QCOMPARE(writes, 0);
+        QCOMPARE(changes.count(), 120);
+        QCOMPARE(states.count(), 120);
+
+        const auto before = cacheInode(path);
+        backend.loadCategory(categories.last()); // Explicit refresh.
+        QVERIFY(backend.searching());
+        QCOMPARE(network.requests.size(), categories.size() + 1);
+        network.requests.last()->deliver(replies.last());
+        QCOMPARE(cacheInode(path), before);
+        QCOMPARE(changes.count(), 120); // No grid reset on an unchanged refresh.
+        QCOMPARE(states.count(), 122);
+    }
+
+    void publicFeedCancellationExpiryAndRetry() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        PlayerNetwork network;
+        const auto path = dir.filePath("history.json");
+        Backend backend(nullptr, path, &network, true);
+        backend.loadCategory("Music");
+        network.requests.last()->deliver(feedFixture(0));
+        const auto original = backend.results();
+        const auto until = backend.m_feedCache.value("Music").freshUntil;
+        QVERIFY(until.remainingTime() > 0 && until.remainingTime() <= 30000);
+        backend.searchYouTube("unrelated");
+        auto *late = network.requests.last();
+        backend.loadCategory("Music");
+        QCOMPARE(late->error(), QNetworkReply::OperationCanceledError);
+        QVERIFY(!backend.searching() && backend.submittedQuery().isEmpty());
+        QCOMPARE(backend.results(), original);
+        QVERIFY(backend.m_feedCache.value("Music").freshUntil == until); // Non-sliding.
+        backend.loadCategory("Tech");
+        auto *tech = network.requests.last();
+        late->httpError(403); // Even a late finish must not consume the new reply.
+        QVERIFY(backend.searching() && backend.searchError().isEmpty());
+        tech->deliver(feedFixture(1));
+        backend.loadCategory("News");
+        auto *aborted = network.requests.last();
+        backend.loadCategory("Music");
+        QCOMPARE(aborted->error(), QNetworkReply::OperationCanceledError);
+        QCOMPARE(backend.results(), original);
+        QVERIFY(!backend.searching());
+
+        backend.loadCategory("Music");
+        network.requests.last()->httpError(503);
+        QVERIFY(backend.searchRetryable() && !backend.searchError().isEmpty());
+        backend.loadCategory("Tech");
+        QVERIFY(!backend.searching() && !backend.searchRetryable() && backend.searchError().isEmpty());
+        backend.loadCategory("Music"); // A failed refresh invalidates freshness.
+        QVERIFY(backend.searching());
+        QCOMPARE(backend.results(), original);
+        network.requests.last()->httpError(503);
+        backend.retrySearch();
+        QVERIFY(backend.searching());
+        network.requests.last()->deliver(feedFixture(2));
+        QVERIFY(!backend.searchRetryable() && backend.results() != original);
+        const auto refreshed = backend.results();
+        backend.loadCategory("Tech");
+        backend.m_feedCache["Music"].freshUntil.setRemainingTime(0);
+        backend.loadCategory("Music");
+        QVERIFY(backend.searching());
+        QCOMPARE(backend.results(), refreshed);
+        network.requests.last()->deliver(feedFixture(2));
+        Backend reopened(nullptr, path, &network, true);
+        reopened.loadCategory("Music");
+        QVERIFY(reopened.searching()); // A disk snapshot is never fresh.
+        QCOMPARE(reopened.results(), refreshed);
+    }
+
+    void privateAndTypedResultsNeverEnterPublicCache() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        PlayerNetwork network;
+        const auto path = dir.filePath("feeds.json");
+        const auto history = dir.filePath("history.json");
+        QJsonObject categories;
+        for (auto key : {"Home", "Subscriptions", "Watch Later", "Home:fixture", "Music:fixture", "unknown"})
+            categories.insert(key, QJsonArray{QJsonObject{{"title", "private"}}});
+        QVERIFY(write(path, QJsonDocument(categories).toJson()));
+        Backend backend(nullptr, history, &network, true);
+        QVERIFY(backend.m_feedCache.isEmpty());
+        backend.loadCategory("Music");
+        network.requests.last()->deliver(feedFixture(0));
+        QFile file(path);
+        QVERIFY(file.open(QIODevice::ReadOnly));
+        QCOMPARE(QJsonDocument::fromJson(file.readAll()).object().keys(), QStringList{"Music"});
+        file.close();
+        const auto generation = cacheInode(path);
+        for (int i = 0; i < 2; ++i) {
+            backend.searchYouTube("Music");
+            QVERIFY(backend.searching() && backend.results().isEmpty());
+            network.requests.last()->deliver(feedFixture(1));
+            backend.loadCategory("Music");
+            QVERIFY(!backend.searching());
+            QCOMPARE(backend.results().first().toMap().value("id").toString(), "10000000000");
+        }
+        backend.loadCategory("unlisted");
+        network.requests.last()->deliver(feedFixture(2));
+        backend.loadCategory("News");
+        auto *pending = network.requests.last();
+        backend.setCookieBrowser("fixture");
+        QCOMPARE(pending->error(), QNetworkReply::OperationCanceledError);
+        for (auto name : {"Music", "Tech", "Music"}) {
+            backend.loadCategory(name);
+            QVERIFY(backend.searching() && backend.results().isEmpty());
+            network.requests.last()->deliver(feedFixture(3));
+        }
+        backend.loadCategory("Subscriptions");
+        QVERIFY(!backend.searching() && backend.results().isEmpty());
+        QVERIFY(!backend.searchError().isEmpty());
+        backend.setCookieBrowser({});
+        backend.loadCategory("Music");
+        QVERIFY(backend.searching());
+        QCOMPARE(backend.results().first().toMap().value("id").toString(), "10000000000");
+        QCOMPARE(cacheInode(path), generation);
+        QCOMPARE(backend.m_feedCache.size(), 1);
+    }
+
+    void feedCacheBoundsAndWriteRetry() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        PlayerNetwork network;
+        const auto path = dir.filePath("feeds.json");
+        const auto history = dir.filePath("history.json");
+        QJsonArray rows;
+        for (int i = 0; i < 50; ++i) rows.append(QJsonObject{{"title", "Old"}});
+        const auto bytes = QJsonDocument(QJsonObject{{"Tech", rows}, {"News", QJsonArray{
+            1, false, QJsonObject{}, QJsonObject{{"title", "hidden"}, {"url", "file:///fixture"}},
+            QJsonObject{{"title", "bad"}, {"extra", QJsonArray{}}}}}}).toJson();
+        QVERIFY(write(path, bytes.leftJustified(512 * 1024 + 1, ' ')));
+        {
+            Backend oversized(nullptr, history, &network, true);
+            QVERIFY(oversized.m_feedCache.isEmpty());
+        }
+        QVERIFY(write(path, bytes));
+        Backend backend(nullptr, history, &network, true);
+        QCOMPARE(backend.m_feedCache.size(), 1);
+        backend.loadCategory("Tech");
+        QCOMPARE(backend.results().size(), 20);
+        QVERIFY(QFile::remove(path));
+        QVERIFY(QDir().mkdir(path)); // Force an atomic write failure even as root.
+        network.requests.last()->deliver(feedFixture(0));
+        QVERIFY(backend.m_feedCacheDirty);
+        QVERIFY(QDir().rmdir(path));
+        backend.loadCategory("Tech");
+        network.requests.last()->deliver(feedFixture(0));
+        QVERIFY(cacheInode(path));
+        QVERIFY(!backend.m_feedCacheDirty);
+        const auto before = cacheInode(path);
+        backend.loadCategory("News");
+        network.requests.last()->deliver(QByteArray(R"({"videoRenderer":{"videoId":"abcdefghijk","title":{"simpleText":")")
+                                          + QByteArray(5000, 's') + "\"}}}");
+        QCOMPARE(backend.results().size(), 1);
+        QVERIFY(!backend.m_feedCache.contains("News"));
+        QCOMPARE(cacheInode(path), before);
+        QVERIFY(QFileInfo(path).size() < 512 * 1024);
+    }
+
+    void oversizedFeedCanBeRetried() {
+        QTemporaryDir dir;
+        PlayerNetwork network;
+        Backend backend(nullptr, dir.filePath("history.json"), &network, true);
+        const int limit = 8 * 1024 * 1024;
+        backend.searchYouTube("sample");
+        auto *reply = network.requests.last();
+        reply->announceLength(limit + 1);
+        QCOMPARE(reply->error(), QNetworkReply::OperationCanceledError);
+        QVERIFY(!backend.searching());
+        QVERIFY(backend.searchRetryable());
+        QCOMPARE(backend.searchError(), "Could not read search results");
+
+        backend.retrySearch();
+        reply = network.requests.last();
+        // Chunked responses have no Content-Length. The next byte over the
+        // budget must abort immediately, before the server sends finished().
+        reply->appendChunk(QByteArray(limit / 2, ' '));
+        reply->appendChunk(QByteArray(limit / 2, ' '));
+        QVERIFY(backend.searching());
+        reply->appendChunk(" ");
+        QCOMPARE(reply->error(), QNetworkReply::OperationCanceledError);
+        QVERIFY(!backend.searching());
+        QVERIFY(backend.searchRetryable());
+        QVERIFY(backend.results().isEmpty());
+
+        backend.retrySearch();
+        reply = network.requests.last();
+        reply->announceLength(limit);
+        const QByteArray result = "{\"videoRenderer\":{\"videoId\":\"abcdefghijk\"}}";
+        reply->deliver(result.leftJustified(limit, ' '));
+        QCOMPARE(backend.results().size(), 1);
+        QVERIFY(backend.searchError().isEmpty());
+        QVERIFY(!backend.searchRetryable());
+    }
+
+    void oversizedPlayerAndPromotedPreloadRecover() {
+        QTemporaryDir dir;
+        PlayerNetwork network;
+        Backend backend(nullptr, dir.filePath("history.json"), &network, true);
+        const int MiB = 1024 * 1024;
+        const QByteArray visitor = "[\"Cg0000000000000000000000000000\"]";
+        const QByteArray player = "{\"playabilityStatus\":{\"status\":\"OK\"},\"streamingData\":{"
+            "\"formats\":[{\"height\":360,\"url\":\"https://test.invalid/360\"}]}}";
+        backend.playVideo("abcdefghijk", "First");
+        // Missing visitor data must release the waiter even after an abort.
+        auto *token = network.requests.last();
+        token->announceLength(MiB + 1);
+        QCOMPARE(token->error(), QNetworkReply::OperationCanceledError);
+        QCOMPARE(network.requests.size(), 2);
+        network.requests.last()->announceLength(4 * MiB + 1);
+        QVERIFY(!backend.resolvingStream());
+        QVERIFY(backend.currentVideoStreamUrl().isEmpty());
+        QCOMPARE(backend.streamError(), "Could not parse video stream");
+
+        backend.retryCurrentVideo();
+        network.requests.last()->deliver(visitor);
+        network.requests.last()->deliver(player);
+        QCOMPARE(backend.currentQuality(), 360);
+        QVERIFY(backend.streamError().isEmpty());
+        backend.stopPlayback();
+
+        backend.preResolveVideo("12345678901");
+        auto *preload = network.requests.last();
+        preload->appendChunk(player);
+        backend.playVideo("12345678901", "Second");
+        QCOMPARE(network.requests.last(), preload);
+        preload->appendChunk(QByteArray(4 * MiB, ' '));
+        QCOMPARE(preload->error(), QNetworkReply::OperationCanceledError);
+        QVERIFY(!backend.resolvingStream());
+        QVERIFY(backend.currentVideoStreamUrl().isEmpty());
+        QVERIFY(!backend.streamError().isEmpty());
+        backend.retryCurrentVideo();
+        network.requests.last()->deliver(visitor);
+        network.requests.last()->deliver(player);
+        QCOMPARE(backend.currentQuality(), 360);
+        QVERIFY(backend.streamError().isEmpty());
+    }
+
+    void oversizedManifestFallsBackAndOptionalMetadataDoesNotInterruptPlayback() {
+        QTemporaryDir dir;
+        PlayerNetwork network;
+        Backend backend(nullptr, dir.filePath("history.json"), &network, true);
+        backend.setSponsorBlockEnabled(true);
+        backend.playVideo("abcdefghijk", "Demo");
+        network.requests.last()->deliver("[\"Cg0000000000000000000000000000\"]");
+        network.requests.last()->deliver("{\"playabilityStatus\":{\"status\":\"OK\"},\"streamingData\":{"
+            "\"formats\":[{\"height\":360,\"url\":\"https://test.invalid/360\"}],"
+            "\"hlsManifestUrl\":\"https://test.invalid/main.m3u8\"}}");
+        QCOMPARE(network.requests.size(), 3);
+        // A complete reply can already be finished at its first readyRead.
+        // Its valid prefix must never be parsed or cached when oversized.
+        const QByteArray manifest = "#EXTM3U\n#EXT-X-STREAM-INF:RESOLUTION=1280x720\nhi.m3u8\n";
+        network.requests.last()->deliver(manifest.leftJustified(1024 * 1024 + 1, ' '));
+        QCOMPARE(backend.currentQuality(), 360);
+        QCOMPARE(backend.availableQualities(), QVariantList({360}));
+        QCOMPARE(network.requests.size(), 4);
+        auto *sponsor = network.requests.last();
+        sponsor->announceLength(256 * 1024 + 1);
+        QCOMPARE(sponsor->error(), QNetworkReply::OperationCanceledError);
+        QVERIFY(backend.sponsorSegments().isEmpty());
+        QVERIFY(backend.streamError().isEmpty());
+        QCOMPARE(backend.currentVideoStreamUrl(), "https://test.invalid/360");
+    }
+
+    void richerManifestRetainsMuxedFallback() {
+        for (const bool valid : {true, false}) {
+            QTemporaryDir dir;
+            PlayerNetwork network;
+            Backend backend(nullptr, dir.filePath("history.json"), &network, true);
+            backend.playVideo("abcdefghijk", "Demo");
+            network.requests.last()->deliver("[\"Cg0000000000000000000000000000\"]");
+            network.requests.last()->deliver("{\"playabilityStatus\":{\"status\":\"OK\"},\"streamingData\":{\"formats\":[{\"height\":360,\"url\":\"https://test.invalid/360\"}],\"hlsManifestUrl\":\"https://test.invalid/main.m3u8\"}}");
+            QCOMPARE(network.requests.size(), 3);
+            network.requests.last()->deliver(valid ? "#EXTM3U\n#EXT-X-STREAM-INF:RESOLUTION=1280x720\nhigh.m3u8\n" : "bad");
+            QCOMPARE(backend.currentQuality(), valid ? 720 : 360);
+            QVERIFY(backend.streamError().isEmpty());
+            if (valid) {
+                QCOMPARE(backend.availableQualities(), QVariantList({720, 360}));
+                backend.setPreferredQuality(360, 4);
+                QCOMPARE(backend.currentQuality(), 360);
+                QCOMPARE(backend.currentVideoStreamUrl(), "https://test.invalid/360");
+                QCOMPARE(network.requests.size(), 3);
+            }
+            backend.stopPlayback();
+        }
+    }
+
+    void failedStartRefreshesOnceAndEvictsBothFailedResponses() {
+        QTemporaryDir dir;
+        PlayerNetwork network;
+        Backend backend(nullptr, dir.filePath("history.json"), &network, true);
+        const QByteArray player = "{\"playabilityStatus\":{\"status\":\"OK\"},\"streamingData\":{"
+            "\"expiresInSeconds\":\"3600\",\"formats\":[{\"height\":360,\"url\":\"https://test.invalid/low\"},"
+            "{\"height\":720,\"url\":\"https://test.invalid/high\"}]}}";
+        backend.playVideo("abcdefghijk", "Movie", {}, {}, 7);
+        network.requests.last()->deliver("[\"Cg0000000000000000000000000000\"]");
+        network.requests.last()->deliver(player);
+        QCOMPARE(backend.currentQuality(), 720);
+        const auto selected = backend.selectedAt();
+        QVERIFY(backend.refreshFailedStart());
+        QCOMPARE(network.requests.size(), 3);
+        network.requests.last()->deliver(player);
+        QCOMPARE(backend.currentQuality(), 360);
+        QCOMPARE(backend.availableQualities(), QVariantList({720, 360}));
+        QCOMPARE(backend.currentResumePosition(), 7.);
+        QCOMPARE(backend.selectedAt(), selected);
+        QVERIFY(!backend.refreshFailedStart());
+        QCOMPARE(network.requests.size(), 3);
+
+        backend.stopPlayback();
+        backend.playVideo("abcdefghijk", "Movie");
+        QCOMPARE(network.requests.size(), 4);
+        QVERIFY(backend.currentVideoStreamUrl().isEmpty());
+        network.requests.last()->deliver(player);
+        QCOMPARE(backend.currentQuality(), 720);
+        backend.setPreferredQuality(360, 8);
+        QVERIFY(!backend.refreshFailedStart());
+        QCOMPARE(backend.preferredQuality(), 360);
+        QCOMPARE(network.requests.size(), 4);
+    }
+
+    void failedStartPrefersAnAlternativeAdvertisedSource() {
+        for (const auto initial : {720, 360, 0}) {
+            QTemporaryDir dir;
+            PlayerNetwork network;
+            Backend backend(nullptr, dir.filePath("history.json"), &network, true);
+            const QByteArray player = "{\"playabilityStatus\":{\"status\":\"OK\"},\"streamingData\":{"
+                "\"hlsManifestUrl\":\"https://test.invalid/master.m3u8\",\"formats\":[{\"height\":"
+                + QByteArray::number(initial) + ",\"url\":\"https://test.invalid/direct\"}]}}";
+            const QByteArray hls = "#EXTM3U\n#EXT-X-STREAM-INF:RESOLUTION=1280x720\nhigh.m3u8\n"
+                                   "#EXT-X-STREAM-INF:RESOLUTION=854x480\nlow.m3u8\n";
+            backend.playVideo("abcdefghijk", "Movie");
+            network.requests.last()->deliver("[\"Cg0000000000000000000000000000\"]");
+            network.requests.last()->deliver(player);
+            if (initial != 720) network.requests.last()->deliver(hls);
+            QCOMPARE(backend.currentVideoStreamUrl(), initial == 720 ? "https://test.invalid/direct" : "https://test.invalid/high.m3u8");
+            QVERIFY(backend.refreshFailedStart());
+            network.requests.last()->deliver(player);
+            QCOMPARE(network.requests.last()->url().path(), "/master.m3u8");
+            network.requests.last()->deliver(hls);
+            QCOMPARE(backend.currentVideoStreamUrl(), initial == 720 ? "https://test.invalid/high.m3u8" :
+                     initial == 360 ? "https://test.invalid/direct" : "https://test.invalid/low.m3u8");
+            QCOMPARE(backend.preferredQuality(), 0);
+            QVERIFY(!backend.refreshFailedStart());
+            QCOMPARE(network.requests.size(), initial == 720 ? 4 : 5);
+        }
+    }
+
+    void refreshedAudioCountsAsANewSourceAndRefusalsStop() {
+        QTemporaryDir dir;
+        PlayerNetwork network;
+        Backend backend(nullptr, dir.filePath("history.json"), &network, true);
+        QByteArray player = "{\"playabilityStatus\":{\"status\":\"OK\"},\"streamingData\":{"
+            "\"formats\":[{\"height\":360,\"url\":\"https://test.invalid/low\"}],\"adaptiveFormats\":["
+            "{\"height\":720,\"mimeType\":\"video/mp4\",\"url\":\"https://test.invalid/high\"},"
+            "{\"mimeType\":\"audio/mp4\",\"url\":\"https://test.invalid/audio?a=first%2F\"}]}}";
+        backend.playVideo("abcdefghijk", "Movie");
+        network.requests.last()->deliver("[\"Cg0000000000000000000000000000\"]");
+        network.requests.last()->deliver(player);
+        QVERIFY(backend.refreshFailedStart());
+        network.requests.last()->deliver(player.replace("first", "second"));
+        QCOMPARE(backend.currentQuality(), 720);
+        QCOMPARE(backend.currentAudioStreamUrl(), "https://test.invalid/audio?a=second%2F");
+        backend.playVideo("12345678901", "Restricted");
+        network.requests.last()->deliver(player);
+        QVERIFY(backend.refreshFailedStart());
+        network.requests.last()->deliver("{\"playabilityStatus\":{\"status\":\"LOGIN_REQUIRED\"}}");
+        QVERIFY(!backend.streamError().isEmpty());
+        QVERIFY(backend.currentVideoStreamUrl().isEmpty());
+        QVERIFY(!backend.refreshFailedStart());
+        QCOMPARE(network.requests.size(), 5);
+    }
+
+    void manifestRefusalsDoNotFallBackToDirectMedia() {
+        for (const int status : {401, 403, 429, 451, 503}) {
+            QTemporaryDir dir;
+            PlayerNetwork network;
+            Backend backend(nullptr, dir.filePath("history.json"), &network, true);
+            backend.playVideo("abcdefghijk", "Movie");
+            network.requests.last()->deliver("[\"Cg0000000000000000000000000000\"]");
+            network.requests.last()->deliver("{\"playabilityStatus\":{\"status\":\"OK\"},\"streamingData\":{"
+                "\"formats\":[{\"height\":360,\"url\":\"https://test.invalid/low\"}],"
+                "\"hlsManifestUrl\":\"https://test.invalid/master.m3u8\"}}");
+            network.requests.last()->httpError(status);
+            if (status == 503) {
+                QCOMPARE(backend.currentQuality(), 360);
+                QVERIFY(backend.streamError().isEmpty());
+            } else {
+                QVERIFY(backend.currentVideoStreamUrl().isEmpty());
+                QVERIFY(!backend.streamError().isEmpty());
+                QVERIFY(!backend.refreshFailedStart());
+            }
+            QCOMPARE(network.requests.size(), 3);
+        }
+    }
+
+    void unusableManifestIsNotCachedForTheNextSelection() {
+        QTemporaryDir dir;
+        PlayerNetwork network;
+        Backend backend(nullptr, dir.filePath("history.json"), &network, true);
+        const QByteArray player = "{\"playabilityStatus\":{\"status\":\"OK\"},\"streamingData\":{"
+            "\"expiresInSeconds\":3600,\"hlsManifestUrl\":\"https://test.invalid/master.m3u8\"}}";
+        backend.playVideo("abcdefghijk", "Movie");
+        network.requests.last()->deliver("[\"Cg0000000000000000000000000000\"]");
+        for (const int status : {0, 503, 403}) {
+            network.requests.last()->deliver(player);
+            if (status) network.requests.last()->httpError(status);
+            else network.requests.last()->deliver("malformed");
+            QVERIFY(!backend.streamError().isEmpty());
+            QVERIFY(!backend.refreshFailedStart());
+            backend.stopPlayback();
+            backend.playVideo("abcdefghijk", "Movie");
+            QVERIFY(backend.resolvingStream());
+            QVERIFY(network.requests.last()->url().path().endsWith("/player"));
+        }
+        network.requests.last()->deliver(player);
+        network.requests.last()->deliver("#EXTM3U\n#EXT-X-STREAM-INF:RESOLUTION=1280x720\nhigh.m3u8\n");
+        QCOMPARE(backend.currentQuality(), 720);
+        QCOMPARE(network.requests.size(), 9);
+    }
+
+    void qualityOverrideIsPerVideo() {
+        QTemporaryDir dir;
+        PlayerNetwork network;
+        Backend backend(nullptr, dir.filePath("history.json"), &network);
+        backend.setSponsorBlockEnabled(false);
+        backend.playVideo("abcdefghijk", "First");
+        network.requests.last()->deliver(R"(["Cg0000000000000000000000000000"])");
+        const QByteArray tracks = "{\"playabilityStatus\":{\"status\":\"OK\"},\"streamingData\":{\"formats\":[{\"height\":360,\"url\":\"https://test.invalid/low\"},{\"height\":720,\"url\":\"https://test.invalid/high\"}]}}";
+        network.requests.last()->deliver(tracks);
+        QCOMPARE(backend.currentQuality(), 720);
+        backend.setPreferredQuality(360, 2.);
+        QCOMPARE(backend.currentQuality(), 360);
+        backend.stopPlayback();
+        backend.playVideo("12345678901", "Second");
+        network.requests.last()->deliver(QByteArray(tracks).replace("360","480"));
+        QVERIFY(backend.streamError().isEmpty());
+        QCOMPARE(backend.preferredQuality(), 0);
+        QCOMPARE(backend.currentQuality(), 720);
+    }
+
+    void shortLivedStreamsAreResolvedAgain() {
+        const QByteArray player = "{\"playabilityStatus\":{\"status\":\"OK\"},\"streamingData\":{\"expiresInSeconds\":\"12\",\"formats\":[{\"height\":360,\"url\":\"https://test.invalid/movie\"}]}}";
+        QCOMPARE(InnerTube::parsePlayerJson(player, 720).expiresInSeconds, 12);
+        QCOMPARE(InnerTube::parsePlayerJson(QByteArray(player).replace("12","oops"), 720).expiresInSeconds, 0);
+        QCOMPARE(InnerTube::parsePlayerJson(QByteArray(player).replace("\"12\"","3600"), 720).expiresInSeconds, 3600);
+        QTemporaryDir dir;
+        PlayerNetwork network;
+        Backend backend(nullptr, dir.filePath("history.json"), &network);
+        backend.setSponsorBlockEnabled(false);
+        const auto url = QStringLiteral("https://www.youtube.com/watch?v=abcdefghijk");
+        backend.playVideo(url, "Movie");
+        QCOMPARE(network.requests.size(), 1);
+        network.requests.last()->deliver(R"(["Cg0000000000000000000000000000"])");
+        QCOMPARE(network.requests.size(), 2);
+        network.requests.last()->deliver(player);
+        QCOMPARE(backend.currentQuality(), 360);
+        backend.setPreferredQuality(360, 15);
+        QCOMPARE(network.requests.size(), 3);
+        QVERIFY(backend.resolvingStream());
+        network.requests.last()->deliver(QByteArray(player).replace("12","7200"));
+        QCOMPARE(backend.currentResumePosition(), 15.);
+        backend.stopPlayback();
+        backend.playVideo(url, "Movie");
+        QCOMPARE(network.requests.size(), 3);
+        QCOMPARE(backend.currentQuality(), 360);
+        backend.stopPlayback();
+    }
+
+    void playReusesPendingRequestAndResolvesRelativeHlsTracks() {
+        QTemporaryDir dir;
+        PlayerNetwork network;
+        Backend backend(nullptr, dir.filePath("history.json"), &network);
+        backend.setSponsorBlockEnabled(false);
+
+        // Fetch the visitor token, then leave the first selection before it arrives.
+        backend.playVideo("abcdefghijk", "First");
+        backend.stopPlayback();
+        QCOMPARE(network.requests.size(), 1);
+        network.requests.first()->deliver("[\"Cg0000000000000000000000000000\"]");
+
+        const QString url = "https://www.youtube.com/watch?v=12345678901";
+        backend.preResolveVideo(url);
+        backend.preResolveVideo(url);
+        QCOMPARE(network.requests.size(), 2);
+        auto *preload = network.requests.last();
+        backend.playVideo(url, "Next");
+        QCOMPARE(network.requests.size(), 2);
+        QVERIFY(backend.resolvingStream());
+        preload->deliver("{\"playabilityStatus\":{\"status\":\"OK\"},\"streamingData\":{\"hlsManifestUrl\":\"https://media.example/track/master.m3u8\"}}");
+        QCOMPARE(network.requests.size(), 3);
+        network.requests.last()->deliver(
+            "#EXTM3U\n#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"aac\",DEFAULT=YES,URI=\"../audio.m3u8\"\n"
+            "#EXT-X-STREAM-INF:RESOLUTION=854x480,AUDIO=\"aac\",BANDWIDTH=400000\nlow.m3u8\n"
+            "#EXT-X-STREAM-INF:RESOLUTION=1280x720,AUDIO=\"aac\",BANDWIDTH=900000\nhi.m3u8?sig=A%2FB\n");
+        QVERIFY(!backend.resolvingStream());
+        backend.setPreferredQuality(720);
+        QCOMPARE(backend.currentVideoStreamUrl(), QString("https://media.example/track/hi.m3u8?sig=A%2FB"));
+        QCOMPARE(backend.currentAudioStreamUrl(), QString("https://media.example/audio.m3u8"));
+        backend.setPreferredQuality(480);
+        QCOMPARE(backend.currentVideoStreamUrl(), QString("https://media.example/track/low.m3u8"));
+        QCOMPARE(network.requests.size(), 3);
+        const auto bad = InnerTube::parseHlsManifest(
+            "#EXTM3U\n#EXT-X-STREAM-INF:RESOLUTION=854x480\nfile:///dummy\n", 480, {}, QUrl("https://media.example/"));
+        QVERIFY(!bad.ok());
+    }
+
+    void modeChangeWaitsForSuccessfulMakaseAndSkipsRelaunch() {
+        QTemporaryDir dir;
+        Backend backend(nullptr, dir.filePath("history.json"));
+        const QString exe = dir.filePath("makase");
+        QVERIFY(write(exe, "#!/bin/sh\n[ \"$*\" = 'mode tv --apply --no-launch' ]\n"));
+        QVERIFY(QFile::setPermissions(exe, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner));
+        const auto path = qgetenv("PATH");
+        qputenv("PATH", dir.path().toUtf8() + ":" + path);
+        backend.switchMakaseMode("tv");
+        qputenv("PATH", path);
+        QTRY_VERIFY(backend.tvMode());
+        QCOMPARE(backend.makaseMode(), QString("tv"));
+        qputenv("PATH", dir.path().toUtf8() + ":" + path);
+        backend.switchMakaseMode("focus");
+        qputenv("PATH", path);
+        QTRY_VERIFY(backend.statusMessage().contains("focus"));
+        QCOMPARE(backend.makaseMode(), QString("tv"));
+        QVERIFY(backend.tvMode());
+    }
+
+    void procMemoryAndSiriReports() {
+        QCOMPARE(device::memoryMiB("MemTotal:    2097152 kB\nMemFree: 34 kB"), 2048);
+        QCOMPARE(device::memoryMiB("MemFree: 99 kB"), 0);
+        QVERIFY(device::j42d("Apple TV HD"));
+        QVERIFY(device::j42d("AppleTV5,3"));
+        QVERIFY(device::j42d(QByteArray("apple,t7000\0apple,j42d\0", 23)));
+        QVERIFY(!device::j42d("AppleTV6,2"));
+        QVERIFY(!device::j42d("XPS 13"));
+        const auto height = qgetenv("STREAMHUB_MAX_HEIGHT");
+        qputenv("STREAMHUB_MAX_HEIGHT", "360");
+        const int constrained = device::height(720);
+        if (height.isNull()) qunsetenv("STREAMHUB_MAX_HEIGHT");
+        else qputenv("STREAMHUB_MAX_HEIGHT", height);
+        QCOMPARE(constrained, 360);
+        const uint8_t touch[] = {0xfc, 1, 0x80, 0x32, 0, 0, 0, 0xf0, 0x0f, 1, 0, 0, 0, 3};
+        QCOMPARE(gen1::buttons(touch[2]), 32);
+        QCOMPARE(gen1::x(touch), -2);
+        QCOMPARE(gen1::y(touch), -2);
+        QVERIFY(gen1::down(touch[13]));
+        QVERIFY(!gen1::down(7));
+        QVERIFY(!gen1::down(0));
+    }
+
+    void zeroIdHogNeedsThePinnedRemoteOrTheBluezFallback() {
+        constexpr char pin[] = "01:23:45:67:89:AB";
+        constexpr char peer[] = "01:23:45:67:89:ab";
+        constexpr char other[] = "01:23:45:67:89:ac";
+        constexpr char fallback[] = "bluez-hog-device";
+        constexpr uint8_t remote[] = {0x85, 0xfc, 0x81, 2, 0x85, 0xf0, 0xb1, 2};
+        constexpr uint8_t mouse[] = {0x85, 1, 0x81, 2, 0x85, 2, 0xb1, 2};
+        QVERIFY(gen1::matchesHogRemote("Siri Remote", pin, peer, remote, sizeof remote));
+        QVERIFY(gen1::matchesHogRemote(fallback, pin, peer, remote, sizeof remote));
+        QVERIFY(gen1::matchesHogRemote(fallback, nullptr, nullptr, remote, sizeof remote));
+        QVERIFY(!gen1::matchesHogRemote("Siri Remote", nullptr, peer, remote, sizeof remote));
+        QVERIFY(!gen1::matchesHogRemote("Siri Remote", "", peer, remote, sizeof remote));
+        QVERIFY(!gen1::matchesHogRemote("Siri Remote", pin, other, remote, sizeof remote));
+        QVERIFY(!gen1::matchesHogRemote(fallback, pin, other, remote, sizeof remote));
+        QVERIFY(!gen1::matchesHogRemote("Siri Remote", pin, nullptr, remote, sizeof remote));
+        QVERIFY(!gen1::matchesHogRemote("Siri Remote", "x", "x", remote, sizeof remote));
+        QVERIFY(!gen1::matchesHogRemote("Siri Remote", pin, peer, mouse, sizeof mouse));
+        QVERIFY(!gen1::matchesHogRemote("Siri Remote", pin, peer, remote, sizeof remote - 1));
+    }
+
+    void defaultAudioLookupDoesNotBlock() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString pactl = dir.filePath("pactl");
+        QVERIFY(write(pactl, "#!/bin/sh\nif [ \"$1\" = get-default-sink ]; then sleep 0.4; echo bluez_test; "
+                             "else echo '[{\"name\":\"bluez_test\"}]'; fi\n"));
+        QVERIFY(QFile::setPermissions(pactl, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner));
+        QTemporaryDir profile;
+        QVERIFY(profile.isValid());
+        Backend backend(nullptr, profile.filePath("history.json"));
+        const auto path = qgetenv("PATH");
+        qputenv("PATH", dir.path().toUtf8() + ":" + path);
+        backend.refreshControlCenter();
+        qputenv("PATH", path);
+        QElapsedTimer timer;
+        timer.start();
+        QTest::qWait(80);
+        QVERIFY(timer.elapsed() < 350);
+        QTRY_COMPARE(backend.audioSinks().size(), 1);
+        QVERIFY(backend.audioSinks().first().toMap().value("active").toBool());
+    }
+
+    void audioRefreshCoalescesAndRecovers() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const auto client = dir.filePath("pactl");
+        QVERIFY(write(client, R"SH(#!/bin/sh
+root=${0%/*}
+echo "$1" >> "$root/calls"
+if [ -e "$root/wait" ]; then exec /bin/sleep 15; fi
+if [ -e "$root/offline" ]; then exit 1; fi
+case "$1" in
+  get-default-sink) /bin/sleep 0.06; if [ -e "$root/selected" ]; then echo bluez_test; else echo wired; fi ;;
+  set-default-sink) [ "$2" = bluez_test ] || exit 1; echo yes > "$root/selected" ;;
+  *) echo '[{"name":"auto_null"},{"name":"wired"},{"name":"bluez_test","description":"Test headset"}]' ;;
+esac
+)SH"));
+        QVERIFY(QFile::setPermissions(client, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner));
+        const auto path = qgetenv("PATH");
+        const auto restore = qScopeGuard([&] { qputenv("PATH", path); });
+        qputenv("PATH", dir.path().toUtf8());
+        Backend backend(nullptr, dir.filePath("history.json"));
+        for (int i = 0; i < 20; ++i) backend.refreshControlCenter();
+        QVERIFY(backend.audioBusy());
+        QTRY_VERIFY(!backend.audioBusy());
+        QCOMPARE(lines(dir.filePath("calls")), 2);
+        QCOMPARE(backend.audioSinks().size(), 2);
+        QVERIFY(backend.audioSinks().first().toMap()["active"].toBool());
+        QVERIFY(backend.audioSinks().last().toMap()["bluetooth"].toBool());
+        for (const auto &invalid : {"auto_null", "wired", "unknown"}) backend.setAudioSink(invalid);
+        QVERIFY(!backend.audioBusy());
+        backend.setAudioSink("bluez_test");
+        QVERIFY(backend.audioBusy());
+        backend.refreshControlCenter();
+        QTRY_VERIFY(!backend.audioBusy());
+        QCOMPARE(lines(dir.filePath("calls")), 5);
+        QVERIFY(backend.audioSinks().last().toMap()["active"].toBool());
+        backend.setAudioSink("wired");
+        QTRY_VERIFY(!backend.audioBusy());
+        QVERIFY(!backend.audioError().isEmpty());
+        QVERIFY(backend.audioSinks().last().toMap()["active"].toBool());
+        QVERIFY(write(dir.filePath("offline"), "offline"));
+        backend.refreshControlCenter();
+        QTRY_VERIFY(!backend.audioBusy());
+        QVERIFY(backend.audioSinks().isEmpty());
+        QVERIFY(!backend.audioError().isEmpty());
+        QVERIFY(QFile::remove(dir.filePath("offline")));
+        backend.refreshControlCenter();
+        QTRY_VERIFY(!backend.audioBusy());
+        QVERIFY(backend.audioError().isEmpty());
+        QCOMPARE(backend.audioSinks().size(), 2);
+        QVERIFY(write(dir.filePath("wait"), "wait"));
+        QTest::failOnWarning(QRegularExpression("QProcess: Destroyed while process.*"));
+        backend.refreshControlCenter();
+        QVERIFY(backend.audioBusy());
+        // The backend goes out of scope with two outstanding probes.
+    }
+
+    void tvPrefersAvcWhenQualityIsAutomatic() {
+        QByteArray tracks = "{\"playabilityStatus\":{\"status\":\"OK\"},\"streamingData\":{\"adaptiveFormats\":[\n"
+            "            {\"height\":720,\"mimeType\":\"video/webm; vp9\",\"url\":\"https://test.invalid/vp9\"},\n"
+            "            {\"height\":480,\"mimeType\":\"video/mp4; avc1\",\"url\":\"https://test.invalid/avc\"}\n"
+            "        ]}}";
+        QCOMPARE(InnerTube::parsePlayerJson(tracks, 720).selectedHeight, 720);
+        QCOMPARE(InnerTube::parsePlayerJson(tracks, 720, true).selectedHeight, 480);
+        QCOMPARE(InnerTube::parsePlayerJson(tracks.replace("480","360"), 720, true).selectedHeight, 720);
+        const auto master = QByteArray("#EXTM3U\n"
+            "#EXT-X-STREAM-INF:BANDWIDTH=900000,RESOLUTION=854x480,CODECS=\"avc1.4d401f\"\n"
+            "https://test.invalid/v480\n"
+            "#EXT-X-STREAM-INF:BANDWIDTH=1500000,RESOLUTION=1280x720,CODECS=\"av01.0.05M.08\"\n"
+            "https://test.invalid/v720\n");
+        QCOMPARE(InnerTube::parseHlsManifest(master, 720).selectedHeight, 720);
+        QCOMPARE(InnerTube::parseHlsManifest(master, 720, {}, {}, true).selectedHeight, 480);
+    }
+
+    void muxedTracksKeepAudioAndReportActualQuality() {
+        const auto tracks = QByteArray(
+            "{"
+            "\"playabilityStatus\":{\"status\":\"OK\"},"
+            "\"streamingData\":{"
+            "\"adaptiveFormats\":[{\"height\":720,\"mimeType\":\"video/mp4; avc1\",\"url\":\"https://test.invalid/silent\"}],"
+            "\"formats\":[{\"height\":360,\"url\":\"https://test.invalid/muxed360\"},"
+            "{\"height\":480,\"url\":\"https://test.invalid/muxed480\"}]"
+            "}"
+            "}");
+        const auto low = InnerTube::parsePlayerJson(tracks, 360, true);
+        QCOMPARE(low.selectedHeight, 360);
+        QCOMPARE(low.availableHeights, QList<int>({480, 360}));
+        const auto best = InnerTube::parsePlayerJson(tracks, 720, true);
+        QCOMPARE(best.selectedHeight, 480);
+        QCOMPARE(best.videoUrl, "https://test.invalid/muxed480");
+        QVERIFY(best.audioUrl.isEmpty());
+    }
+
+    void hlsDoesNotMixUnrelatedAudioOrLocalTracks() {
+        const auto master = QByteArray("#EXTM3U\n"
+            "#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"dubs\",DEFAULT=YES,URI=\"dub.m3u8\"\n"
+            "#EXT-X-STREAM-INF:RESOLUTION=854x480,CODECS=\"avc1,mp4a\"\n"
+            "muxed.m3u8\n"
+            "#EXT-X-STREAM-INF:RESOLUTION=1280x720,CODECS=\"avc1\",AUDIO=\"dubs\"\n"
+            "file:///ignored\n");
+        const auto stream = InnerTube::parseHlsManifest(master, 720, {}, QUrl("https://test.invalid/"));
+        QVERIFY(stream.ok());
+        QCOMPARE(stream.videoUrl, "https://test.invalid/muxed.m3u8");
+        QVERIFY(stream.audioUrl.isEmpty());
+        QCOMPARE(stream.availableHeights, QList<int>({480}));
+    }
+
+    void audioFollowsTheSelectedStreamAndDefaultLanguage() {
+        const auto json = QByteArray(
+            "{\"playabilityStatus\":{\"status\":\"OK\"},\"streamingData\":{"
+            "\"formats\":[{\"height\":360,\"url\":\"https://test.invalid/v360\"}],"
+            "\"adaptiveFormats\":["
+            "{\"height\":480,\"mimeType\":\"video/mp4; avc1\",\"url\":\"https://test.invalid/v480\"},"
+            "{\"height\":720,\"mimeType\":\"video/mp4; avc1\",\"url\":\"https://test.invalid/v720\"},"
+            "{\"height\":1080,\"mimeType\":\"video/mp4; avc1\",\"url\":\"https://test.invalid/v1080\"},"
+            "{\"mimeType\":\"audio/mp4\",\"bitrate\":64000,\"url\":\"https://test.invalid/default\","
+            "\"audioTrack\":{\"audioIsDefault\":true}},"
+            "{\"mimeType\":\"audio/mp4\",\"bitrate\":128000,\"url\":\"https://test.invalid/dub\","
+            "\"audioTrack\":{\"audioIsDefault\":false}}]}}");
+        for (int height : {360, 480, 720, 1080}) {
+            const auto stream = InnerTube::parsePlayerJson(json, height);
+            QCOMPARE(stream.selectedHeight, height);
+            QCOMPARE(stream.availableHeights, QList<int>({1080, 720, 480, 360}));
+            QCOMPARE(stream.videoUrl, QString("https://test.invalid/v%1").arg(height));
+            QCOMPARE(stream.audioUrl, height == 360 ? QString() : QString("https://test.invalid/default"));
+        }
+    }
+
+    void hlsSkipsBrokenAudioGroupsAndHonoursInBandDefault() {
+        const auto base = QUrl("https://test.invalid/master.m3u8");
+        const auto master = QByteArray("#EXTM3U\n"
+            "#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"en\",LANGUAGE=\"en\",URI=\"dub.m3u8\"\n"
+            "#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"en\",DEFAULT=YES\n"
+            "#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"alt\",DEFAULT=YES,URI=\"file:///ignored\"\n"
+            "#EXT-X-STREAM-INF:RESOLUTION=1280x720,AUDIO=\"en\"\n720.m3u8\n"
+            "#EXT-X-STREAM-INF:RESOLUTION=1920x1080,AUDIO=\"alt\"\n1080.m3u8\n");
+        const auto stream = InnerTube::parseHlsManifest(master, 1080, {}, base);
+        QCOMPARE(stream.selectedHeight, 720);
+        QCOMPARE(stream.availableHeights, QList<int>({720}));
+        QVERIFY(stream.audioUrl.isEmpty());
+        const auto fallback = InnerTube::parseHlsManifest(master, 480, {}, base);
+        QCOMPARE(fallback.selectedHeight, 720);
+    }
+
+    void remoteTracksUseHttpsAndKeepSignedQueries() {
+        const auto response = QByteArray(
+            "{"
+            "\"playabilityStatus\":{\"status\":\"OK\"},"
+            "\"streamingData\":{\"formats\":["
+            "{\"height\":720,\"mimeType\":\"video/mp4\",\"url\":\"file:///ignored\"},"
+            "{\"height\":480,\"mimeType\":\"video/mp4\",\"url\":\"https://test.invalid/watch?a=%2F,b+c\"}],\"adaptiveFormats\":["
+            "{\"mimeType\":\"audio/mp4\",\"url\":\"http://test.invalid/ignored\"}],"
+            "\"hlsManifestUrl\":\"file:///ignored\"},"
+            "\"captions\":{\"playerCaptionsTracklistRenderer\":{\"captionTracks\":["
+            "{\"baseUrl\":\"https://test.invalid/caption?fmt=srv3&a=%2F,b+c\",\"languageCode\":\"en\"}]}}"
+            "}");
+        const auto stream = InnerTube::parsePlayerJson(response, 720);
+        QCOMPARE(stream.videoUrl, "https://test.invalid/watch?a=%2F,b+c");
+        QVERIFY(stream.audioUrl.isEmpty());
+        QVERIFY(stream.hlsUrl.isEmpty());
+        QCOMPARE(stream.captionUrl, "https://test.invalid/caption?fmt=vtt&a=%2F,b+c");
+    }
+
+    void videoIdentifiersAreValidatedAndFeedItemsAreUnique() {
+        QVERIFY(InnerTube::extractVideoId("abcdefghij!").isEmpty());
+        QVERIFY(InnerTube::extractVideoId("https://example.invalid/?v=abcdefghijk").isEmpty());
+        QVERIFY(InnerTube::extractVideoId("https://www.youtube.com/watch?v=short").isEmpty());
+        QCOMPARE(InnerTube::extractVideoId("https://m.youtube.com/live/abcdefghijk?t=10"), "abcdefghijk");
+        const auto list = InnerTube::parseBrowseJson(
+            "{\"contents\":["
+            "{\"videoRenderer\":{\"videoId\":\"abcdefghijk\"}},"
+            "{\"compactVideoRenderer\":{\"videoId\":\"abcdefghijk\"}},"
+            "{\"videoRenderer\":{\"videoId\":\"bad\"}},"
+            "{\"videoRenderer\":{\"videoId\":\"12345678901\"}}]}", 2);
+        QCOMPARE(list.size(), 2);
+        QCOMPARE(list.last().toMap().value("id").toString(), "12345678901");
+    }
+
+    void damagedHistoryStaysPrivate_data() {
+        QTest::addColumn<QByteArray>("original");
+        QTest::addColumn<int>("retained");
+        QTest::newRow("empty-file") << QByteArray("") << 0;
+        QTest::newRow("truncated") << QByteArray("[{") << 0;
+        QTest::newRow("non-array") << QByteArray("{}") << 0;
+        QTest::newRow("oversized") << QByteArray("[]").leftJustified(256 * 1024 + 1, ' ') << 0;
+        QTest::newRow("no-identity") << QByteArray("[{\"title\":\"Unknown\"}]") << 0;
+        QTest::newRow("invalid-position") << QByteArray("[{\"url\":\"file:///a\",\"position\":{}}]") << 0;
+        QTest::newRow("mixed") << QByteArray("[{\"id\":\"abcdefghijk\",\"title\":\"Old\"},null,42,{}]") << 1;
+    }
+
+    void damagedHistoryStaysPrivate() {
+        QFETCH(QByteArray, original);
+        QFETCH(int, retained);
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const auto path = dir.filePath("history.json");
+        QVERIFY(write(path, original));
+        PlayerNetwork network;
+        Backend backend(nullptr, path, &network);
+        QCOMPARE(backend.history().size(), retained);
+        backend.playVideo("file:///fixture.mp4", "Fixture");
+        backend.recordProgress(12, 100);
+        backend.recordProgress(23, 100);
+        backend.stopPlayback();
+        QCOMPARE(backend.history().size(), retained + 1);
+        QCOMPARE(backend.history().first().toMap().value("position").toDouble(), 23.);
+        QFile disk(path);
+        QVERIFY(disk.open(QIODevice::ReadOnly));
+        QCOMPARE(disk.readAll(), original);
+    }
+
+    void unreadableHistoryIsNotMistakenForMissing() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const auto path = dir.filePath("history.json");
+        const QByteArray original = "[{\"id\":\"abcdefghijk\",\"title\":\"Old\"}]";
+        QVERIFY(write(path, original));
+        QVERIFY(QFile::setPermissions(path, QFile::WriteOwner));
+        PlayerNetwork network;
+        Backend backend(nullptr, path, &network);
+        QVERIFY(QFile::setPermissions(path, QFile::ReadOwner | QFile::WriteOwner));
+        QVERIFY(backend.history().isEmpty());
+        backend.playVideo("file:///fixture.mp4", "Fixture");
+        backend.recordProgress(12, 100);
+        QCOMPARE(backend.history().size(), 1);
+        QFile disk(path);
+        QVERIFY(disk.open(QIODevice::ReadOnly));
+        QCOMPARE(disk.readAll(), original);
+    }
+
+    void historyDetectsOtherWriters_data() {
+        QTest::addColumn<QString>("change");
+        for (auto action : {"created", "removed", "in-place", "replaced", "after-save"})
+            QTest::newRow(action) << QString::fromLatin1(action);
+    }
+
+    void historyDetectsOtherWriters() {
+        QFETCH(QString, change);
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const auto path = dir.filePath("history.json");
+        const QByteArray original = "[{\"id\":\"abcdefghijk\",\"title\":\"Old\"}]";
+        QByteArray other = "[{\"id\":\"abcdefghijk\",\"title\":\"New\"}]";
+        if (change != "created") QVERIFY(write(path, original));
+        PlayerNetwork network;
+        Backend backend(nullptr, path, &network);
+        backend.playVideo("file:///fixture.mp4", "Fixture");
+        if (change == "after-save") backend.recordProgress(12, 100);
+        if (change == "removed") {
+            QVERIFY(QFile::remove(path));
+        } else if (change == "replaced") {
+            other = original; // Same bytes, different inode.
+            QVERIFY(tv::writePrivate(path, other));
+        } else {
+            QVERIFY(write(path, other));
+        }
+        backend.recordProgress(23, 100);
+        backend.recordProgress(34, 100);
+        QCOMPARE(backend.history().first().toMap().value("position").toDouble(), 34.);
+        if (change == "removed") {
+            QVERIFY(!QFile::exists(path));
+        } else {
+            QFile disk(path);
+            QVERIFY(disk.open(QIODevice::ReadOnly));
+            QCOMPARE(disk.readAll(), other);
+        }
+    }
+
+    void privateHistorySurvivesRepeatedCommits() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        PlayerNetwork network;
+        for (auto name : {"missing.json", "empty.json", "legacy.json"}) {
+            const auto path = dir.filePath(name);
+            if (path.endsWith("empty.json")) QVERIFY(write(path, "[]"));
+            const bool legacy = path.endsWith("legacy.json");
+            if (legacy) QVERIFY(write(path, "[{\"id\":\"abcdefghijk\",\"title\":\"Old\"}]"));
+            Backend backend(nullptr, path, &network);
+            backend.playVideo("file:///fixture.mp4", "Fixture");
+            backend.recordProgress(12, 100);
+            backend.recordProgress(23, 100);
+            backend.recordProgress(34, 100);
+            QVERIFY(!(QFile::permissions(path) & (QFile::ReadGroup | QFile::ReadOther)));
+            Backend restored(nullptr, path, &network);
+            QCOMPARE(restored.history().size(), legacy ? 2 : 1);
+            QCOMPARE(restored.history().first().toMap().value("position").toDouble(), 34.);
+        }
+    }
+
+    void tvResumeUsesPrivateMetadataAndValidatesIds() {
+        QTemporaryDir dir;
+        const auto path = dir.filePath("tv/resume.json");
+        const auto url = QStringLiteral("https://www.youtube.com/watch?v=abcdefghijk&list=123");
+        QVariantMap eligible{{"title", "Episode one"}, {"url",url}, {"position",42}, {"duration",180}};
+        QVariantMap unsafe = eligible;
+        unsafe["url"] = "file:///tmp/test.mp4?v=abcdefghijk";
+        QVariantMap finished = eligible;
+        finished["position"] = 179;
+        QVERIFY(tv::resumeEntry({unsafe, finished}).isEmpty());
+        QVERIFY(tv::publish(path, {unsafe, finished, eligible}));
+        QFile meta(path);
+        QVERIFY(meta.open(QIODevice::ReadOnly));
+        const auto data = QJsonDocument::fromJson(meta.readAll()).object();
+        QCOMPARE(data.size(), 3);
+        QCOMPARE(data["title"].toString(), QString("Episode one"));
+        QVERIFY(!data.contains("url"));
+        QVERIFY(!(meta.permissions() & (QFile::ReadGroup | QFile::ReadOther)));
+        meta.close();
+        QVERIFY(tv::publish(path, {finished}));
+        QVERIFY(meta.open(QIODevice::ReadOnly));
+        QCOMPARE(meta.readAll(), QByteArray("{}"));
+        const auto hp = dir.filePath("history.json");
+        QVERIFY(tv::writePrivate(hp, QJsonDocument(QJsonArray{QJsonObject::fromVariantMap(eligible)}).toJson()));
+        PlayerNetwork net;
+        Backend backend(nullptr, hp, &net);
+        QVERIFY(backend.resumeLatest());
+        QCOMPARE(backend.currentResumePosition(), 42.0);
+        QCOMPARE(backend.currentUrl(), QString("https://www.youtube.com/watch?v=abcdefghijk"));
+    }
+
+    void mpvWaitsForRendererAndCancelsEarlyLoad() {
+        // No window means no OpenGL render context. A premature loadfile
+        // would try to initialize video or report an error on this file.
+        MpvItem item;
+        QVERIFY(item.mpvHandle());
+        QSignalSpy errors(&item, &MpvItem::playbackError);
+        item.loadDirectStream("file:///nonexistent-streamhub-test.mp4");
+        QVERIFY(item.buffering());
+        QVERIFY(!errors.wait(150));
+        QVERIFY(item.buffering());
+        item.stop();
+        QVERIFY(!item.buffering());
+        QCOMPARE(errors.count(), 0);
+    }
+
     void playAndStopPlaybackUpdateState() {
         QTemporaryDir dir;
         const QString histPath = dir.filePath("history.json");
-        Backend backend(nullptr, histPath);
+        PlayerNetwork network;
+        Backend backend(nullptr, histPath, &network);
         QVERIFY(!backend.playing());
         backend.playVideo("https://www.youtube.com/watch?v=dQw4w9WgXcQ", "Test Video", "Test Channel");
         QVERIFY(backend.playing());
@@ -278,7 +1414,9 @@ private slots:
     }
 
     void formatTimeHandlesSecondsAndHours() {
-        Backend backend;
+        QTemporaryDir profile;
+        QVERIFY(profile.isValid());
+        Backend backend(nullptr, profile.filePath("history.json"));
         QCOMPARE(backend.formatTime(0), QString("0:00"));
         QCOMPARE(backend.formatTime(-5), QString("0:00"));
         QCOMPARE(backend.formatTime(65), QString("1:05"));
@@ -353,6 +1491,7 @@ private slots:
     }
 
     void themeAsksHyprlandAgainOnlyWhenItReloads() {
+        if (unixSocketsBlocked()) QSKIP("The OS denies AF_UNIX sockets required by the mock compositor");
         // The fake Hyprland lives outside the theme directory, whose changes
         // the Theme also follows.
         QTemporaryDir dir, hypr;
@@ -382,6 +1521,7 @@ private slots:
     }
 
     void themeReachesHyprlandOnceItListens() {
+        if (unixSocketsBlocked()) QSKIP("The OS denies AF_UNIX sockets required by the mock compositor");
         QTemporaryDir dir, hypr;
         const QString command = fakeHyprctl(hypr.path());
         QVERIFY(write(hypr.filePath("response.json"), "{\"int\":4}"));
@@ -511,6 +1651,64 @@ private slots:
         QVERIFY2(problems.isEmpty(), qPrintable(problems.join('\n')));
     }
 
+    void remoteSearchScopesTextToTheActiveSession() {
+        QTemporaryDir dir;
+        PlayerNetwork network;
+        Backend backend(nullptr, dir.filePath("history.json"), &network);
+        QObject host;
+        TvActivationAdaptor tv(&host, &backend, QDBusConnection("isolated-remote-test"));
+        QSignalSpy editing(&backend, &Backend::remoteEditing);
+        QSignalSpy typed(&backend, &Backend::remoteSearchText);
+        const auto phone = QDBusMessage::createMethodCall(":1.2", "/", "test.remote", "Insert");
+        const auto laptop = QDBusMessage::createMethodCall(":1.3", "/", "test.remote", "Insert");
+        const QString draft = QStringLiteral("Café ☕ 🎬 | 20% & 'quotes'!?");
+        backend.setTvMode(true);
+        QCOMPARE(tv.searchSession(), 0u);
+        QVERIFY(!tv.RemoteEditing(0, true, phone));
+        backend.setSearchActive(true);
+        const auto session = tv.searchSession();
+        QVERIFY(session);
+        QVERIFY(!tv.SearchText(session, draft, true, phone));
+        QVERIFY(tv.RemoteEditing(session, true, phone));
+        QVERIFY(tv.RemoteEditing(session, true, phone));
+        QCOMPARE(editing.size(), 1);
+        QVERIFY(editing.first().first().toBool());
+        QVERIFY(!tv.SearchText(session, draft, true, laptop));
+        QVERIFY(!tv.SearchText(session, " \t", true, phone));
+        QVERIFY(!tv.SearchText(session, "   ", true, phone));
+        QVERIFY(!tv.SearchText(session, "new\nline", false, phone));
+        QVERIFY(!tv.SearchText(session, QStringLiteral("x\u2028y"), false, phone));
+        QVERIFY(!tv.SearchText(session, QString(193, 'x'), false, phone));
+        QVERIFY(!tv.SearchText(session, QString(1, QChar(0xd800)), false, phone));
+        QVERIFY(typed.isEmpty());
+        QVERIFY(tv.RemoteEditing(session, true, laptop));
+        QVERIFY(tv.SearchText(session, draft, false, phone));
+        QVERIFY(!tv.SearchText(session, draft, true, phone)); // consumed, never replay
+        QCOMPARE(typed.size(), 1);
+        QCOMPARE(typed.first().at(0).toString(), draft);
+        QVERIFY(!typed.first().at(1).toBool());
+        QCOMPARE(editing.size(), 1); // laptop is still editing
+        QVERIFY(tv.RemoteEditing(session, false, laptop));
+        QCOMPARE(editing.size(), 2);
+        QVERIFY(!editing.last().first().toBool());
+        QVERIFY(tv.RemoteEditing(session, true, laptop));
+        backend.setSearchActive(false);
+        QCOMPARE(tv.searchSession(), 0u);
+        QVERIFY(!tv.SearchText(session, draft, true, laptop));
+        backend.setSearchActive(true);
+        const auto fresh = tv.searchSession();
+        QVERIFY(fresh && fresh != session);
+        QVERIFY(!tv.RemoteEditing(session, true, laptop));
+        QVERIFY(tv.RemoteEditing(fresh, true, laptop));
+        QVERIFY(!tv.SearchText(session, draft, true, laptop));
+        QVERIFY(tv.SearchText(fresh, draft, true, laptop));
+        QCOMPARE(typed.size(), 2);
+        QVERIFY(typed.last().at(1).toBool());
+        backend.setTvMode(false);
+        QCOMPARE(tv.searchSession(), 0u);
+        QVERIFY(!tv.RemoteEditing(fresh, true, phone));
+    }
+
     void windowLoadsAndAnswersTheKeyboard() {
         // A temp language and theme, so the test never depends on the desktop's.
         QTemporaryDir dir;
@@ -545,8 +1743,14 @@ private slots:
         // The caption reads on the accent: black on the fallback yellow.
         auto *button = item(window->contentItem(), "searchButton");
         QVERIFY(button);
-        QCOMPARE(button->property("contentItem").value<QQuickItem *>()->property("color").value<QColor>(),
-                 theme.accentForeground());
+        auto *caption = button->property("contentItem").value<QQuickItem *>();
+        QVERIFY(caption);
+        QVERIFY(!button->isEnabled());
+        QCOMPARE(caption->property("color").value<QColor>(), theme.foreground());
+        searchField->setProperty("text", "example");
+        QVERIFY(button->isEnabled());
+        QCOMPARE(caption->property("color").value<QColor>(), theme.accentForeground());
+        searchField->setProperty("text", "");
 
         // Populating results updates the ListView model.
         auto *resultsList = item(window->contentItem(), "resultsList");
@@ -568,6 +1772,49 @@ private slots:
         QTest::keyClick(window, Qt::Key_Up);
         QCOMPARE(window->property("focusZone").toString(), QString("categories"));
 
+        backend.setTvMode(true);
+        QTest::keyClick(window, Qt::Key_Up);
+        auto *keyboard = window->findChild<QObject *>("tvSearch");
+        QVERIFY(keyboard);
+        QTRY_VERIFY(keyboard->property("opened").toBool());
+        QTest::keyClick(window, Qt::Key_Return);
+        QCOMPARE(keyboard->property("query").toString(), QString("q"));
+        QTest::keyClick(window, Qt::Key_Right);
+        QTest::keyClick(window, Qt::Key_Return);
+        QCOMPARE(keyboard->property("query").toString(), QString("qw"));
+        QTest::keyClick(window, Qt::Key_Backspace);
+        QCOMPARE(keyboard->property("query").toString(), QString("q"));
+        QCOMPARE(keyboard->property("selection").toInt(), 11);
+        QTest::keyClick(window, Qt::Key_Left);
+        QTest::keyClick(window, Qt::Key_Left);
+        QCOMPARE(keyboard->property("selection").toInt(), 19);
+        QTest::keyClick(window, Qt::Key_Right);
+        QCOMPARE(keyboard->property("selection").toInt(), 10);
+        QTest::keyClick(window, Qt::Key_Down);
+        QTest::keyClick(window, Qt::Key_Down);
+        QTest::keyClick(window, Qt::Key_Left);
+        QCOMPARE(keyboard->property("selection").toInt(), 39);
+        QTest::keyClick(window, Qt::Key_Escape);
+        QTRY_VERIFY(!keyboard->property("visible").toBool());
+        QTest::keyClick(window, Qt::Key_Left);
+        QTest::keyClick(window, Qt::Key_Up);
+        QCOMPARE(window->property("railIndex").toInt(), -1);
+        QTest::keyClick(window, Qt::Key_Return);
+        QTRY_VERIFY(keyboard->property("opened").toBool());
+        QTest::keyClick(window, Qt::Key_Escape);
+        QTRY_VERIFY(!keyboard->property("visible").toBool());
+        for (int i = 0; i < backend.services().size() + 4; ++i)
+            QTest::keyClick(window, Qt::Key_Down);
+        QCOMPARE(window->property("railIndex").toInt(), int(backend.services().size()) + 2);
+        QTest::keyClick(window, Qt::Key_Return);
+        auto *guide = window->findChild<QObject *>("help");
+        QVERIFY(guide);
+        QTRY_VERIFY(guide->property("opened").toBool());
+        QTest::keyClick(window, Qt::Key_Down);
+        QTest::keyClick(window, Qt::Key_Escape);
+        QTRY_VERIFY(!guide->property("visible").toBool());
+        backend.setTvMode(false);
+
         // Control Center opens with C and closes cleanly with Escape.
         auto *cc = window->findChild<QObject *>("controlCenter");
         QVERIFY(cc);
@@ -575,6 +1822,11 @@ private slots:
         QTRY_VERIFY(cc->property("opened").toBool());
         QTest::keyClick(window, Qt::Key_Escape);
         QTRY_VERIFY(!cc->property("visible").toBool());
+
+        QTest::keyClick(window, Qt::Key_F8);
+        QTRY_VERIFY(window->property("showStats").toBool());
+        QTest::keyClick(window, Qt::Key_F8);
+        QTRY_VERIFY(!window->property("showStats").toBool());
 
         auto *help = window->findChild<QObject *>("help");
         QVERIFY(help);
@@ -588,7 +1840,113 @@ private slots:
         QCoreApplication::removeTranslator(&translator);
     }
 
+    void populatedTvGridFitsAndNavigates() {
+        QTemporaryDir dir;
+        Translator translator(dir.filePath("language"));
+        Theme theme(dir.path());
+        QJsonArray clips;
+        for (int i = 0; i < 12; ++i)
+            clips.append(QJsonObject{{"id", QString::number(10000000000LL + i)},
+                                     {"title", "Studio sessions and new releases from December"},
+                                     {"channel", "Demo"}, {"thumbnail", "qrc:/streamhub.svg"}});
+        QFile history(dir.filePath("history.json"));
+        QVERIFY(history.open(QIODevice::WriteOnly));
+        QVERIFY(history.write(QJsonDocument(clips).toJson()) > 0);
+        history.close();
+        PlayerNetwork network;
+        Backend backend(nullptr, history.fileName(), &network);
+        backend.setTvMode(true);
+        QQmlApplicationEngine engine;
+        engine.rootContext()->setContextProperty("translator", &translator);
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.load(QUrl("qrc:/Main.qml"));
+        QVERIFY(!engine.rootObjects().isEmpty());
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+        QVERIFY(window);
+        // Establish the windowed geometry before the offscreen platform
+        // delivers its initial fullscreen configure event.
+        window->showNormal();
+        window->resize(960, 540);
+        window->requestActivate();
+        QVERIFY(QTest::qWaitForWindowActive(window));
+        QVERIFY(backend.parseSearchJson(QJsonDocument(QJsonObject{{"entries", clips}}).toJson(), "demo"));
+        auto *grid = item(window->contentItem(), "resultsList");
+        QVERIFY(grid);
+        QTRY_COMPARE(grid->property("count").toInt(), 12);
+        QTRY_COMPARE(window->property("focusZone").toString(), QString("grid"));
+        for (const int width : {960, 1280, 1920}) {
+            window->resize(width, width * 9 / 16);
+            QTRY_COMPARE(window->size(), QSize(width, width * 9 / 16));
+            QTRY_COMPARE(grid->width(), qreal(width - 112)); // 72 px rail and two 20 px gutters
+            const auto rows = grid->property("rowsVisible").toInt();
+            QVERIFY(rows >= (width >= 1280 ? 2 : 1));
+            const qreal unused = grid->height() - rows * grid->property("cellHeight").toReal();
+            QVERIFY(unused >= 0 && unused < rows);
+        }
+        for (const auto &zone : {"history", "categories"}) {
+            QTest::keyClick(window, Qt::Key_Up);
+            QCOMPARE(window->property("focusZone").toString(), QString(zone));
+        }
+        for (const auto &zone : {"history", "grid"}) {
+            QTest::keyClick(window, Qt::Key_Down);
+            QCOMPARE(window->property("focusZone").toString(), QString(zone));
+        }
+    }
+
+    void tvModelDetectionWorksBeforeBackendStartup() {
+        QVERIFY(device::appleTvModel(QByteArray("Apple TV HD\0", 12)));
+        QVERIFY(device::appleTvModel("AppleTV5,3"));
+        QVERIFY(device::appleTvModel("J42dAP"));
+        QVERIFY(!device::appleTvModel("Apple iPad mini 4"));
+        QVERIFY(!device::appleTvModel("XPS 13"));
+    }
+
+    void idleInhibitionNeedsVisiblePlaybackProgress() {
+        QTemporaryDir tmp;
+        QVERIFY(tmp.isValid());
+        Backend backend(nullptr, tmp.filePath("history.json"));
+        QWindow window;
+        PlaybackActivity activity(&window, &backend, 60);
+        QSignalSpy holds(&activity, &PlaybackActivity::activeChanged);
+        backend.notifyPlaybackState(true, false, 120);
+        backend.playbackProgress(); // Hidden, no hold.
+        window.show();
+        backend.notifyPlaybackState(true, false, 121); // Metadata alone is insufficient.
+        QVERIFY(holds.isEmpty());
+        backend.playbackProgress();
+        backend.playbackProgress();
+        QCOMPARE(holds.size(), 1);
+        QCOMPARE(holds.takeFirst().first().toBool(), true);
+        backend.notifyPlaybackState(true, true, 121);
+        backend.playbackProgress();
+        QCOMPARE(holds.size(), 1);
+        QCOMPARE(holds.takeFirst().first().toBool(), false);
+        backend.notifyPlaybackState(true, false, 121);
+        QVERIFY(holds.isEmpty());
+        backend.playbackProgress();
+        window.showMinimized();
+        backend.playbackProgress();
+        QCOMPARE(holds.size(), 2);
+        QCOMPARE(holds.takeFirst().first().toBool(), true);
+        QCOMPARE(holds.takeFirst().first().toBool(), false);
+        window.showNormal();
+        QVERIFY(holds.isEmpty());
+        backend.playbackProgress();
+        QTRY_COMPARE_WITH_TIMEOUT(holds.size(), 2, 1000); // Stalled player.
+        QCOMPARE(holds.takeLast().first().toBool(), false);
+        holds.clear();
+        backend.playbackProgress();
+        backend.notifyPlaybackState(false, false, 0);
+        backend.playbackProgress();
+        QCOMPARE(holds.size(), 2);
+        QCOMPARE(holds.takeLast().first().toBool(), false);
+    }
+
     void classifyFormFactorDetectsHostDevices() {
+        QCOMPARE(Backend::classifyFormFactor("XPS 13 9315", 10, "", false), QString("laptop"));
+        QCOMPARE(Backend::classifyFormFactor("Apple iPhone 6", 0, "", false), QString("phone"));
+        QCOMPARE(Backend::classifyFormFactor("Apple iPad", 0, "", false), QString("tablet"));
         QCOMPARE(Backend::classifyFormFactor("Apple TV HD (j42d)", 0, "", false), QString("tv"));
         QCOMPARE(Backend::classifyFormFactor("XPS 13 9315", 10, "tv", false), QString("tv"));
         QCOMPARE(Backend::classifyFormFactor("XPS 13 9315", 10, "", true), QString("tv"));

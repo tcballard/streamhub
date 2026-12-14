@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=BBC iPlayer
+GenericName=Video Player
+Comment=Open BBC iPlayer in the StreamHub web player
+Exec=streamhub-open --provider iplayer
+TryExec=streamhub-open
+Icon=org.omarchy.streamhub-iplayer
+Terminal=false
+Categories=AudioVideo;Video;Player;
+Keywords=StreamHub;BBC;iPlayer;TV;
+StartupWMClass=org.omarchy.streamhub-iplayer

@@ -1,5 +1,16 @@
 <RCC>
     <qresource prefix="/">
+        <file>HubBrowse.qml</file>
+        <file>YouTubeBrowse.qml</file>
+        <file>Thumbnail.qml</file>
+        <file>HelpPopup.qml</file>
+        <file>TvSearch.qml</file>
+        <file>TvMenu.qml</file>
+        <file>TvPlayback.qml</file>
+        <file>TouchPlayback.qml</file>
+        <file>DesktopPlayback.qml</file>
+        <file>DesktopDialogs.qml</file>
+        <file>PlaybackStats.qml</file>
         <file alias="Main.qml">Main.qml</file>
         <file alias="WebServicePane.qml">WebServicePane.qml</file>
         <file alias="streamhub.svg">../share/streamhub.svg</file>

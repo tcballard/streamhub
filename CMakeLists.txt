@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(streamhub LANGUAGES CXX)
+project(streamhub LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -17,6 +17,12 @@ pkg_check_modules(SQLITE3 REQUIRED IMPORTED_TARGET sqlite3)
 pkg_check_modules(OPENSSL REQUIRED IMPORTED_TARGET openssl)
 pkg_check_modules(LIBSECRET QUIET IMPORTED_TARGET libsecret-1)
 pkg_check_modules(WPEWEBKIT QUIET IMPORTED_TARGET wpe-webkit-2.0 wpe-platform-2.0)
+pkg_check_modules(OPEN_DEPS REQUIRED IMPORTED_TARGET gio-2.0)
+
+add_executable(streamhub-open bin/streamhub-open.cpp)
+set_target_properties(streamhub-open PROPERTIES AUTOMOC OFF)
+target_link_libraries(streamhub-open PRIVATE PkgConfig::OPEN_DEPS)
+target_compile_options(streamhub-open PRIVATE -Wall -Wextra)
 
 # Everything but main.cpp, shared by the app and the tests, so each source
 # compiles once and a new file in src/ needs no line here.
@@ -32,37 +38,134 @@ if(TARGET PkgConfig::LIBSECRET)
   target_compile_definitions(streamhub_core PUBLIC OMARCHY_HAS_LIBSECRET=1)
 endif()
 if(TARGET Qt6::WebEngineQuick)
-  target_link_libraries(streamhub_core PUBLIC Qt6::WebEngineQuick)
-  target_compile_definitions(streamhub_core PUBLIC OMARCHY_HAS_WEBENGINE=1)
+  # Only the hub's entry point uses WebEngine. Keeping Chromium off the
+  # native player's link line also keeps it out of the image at startup.
+  target_compile_definitions(streamhub_core PRIVATE OMARCHY_HAS_WEBENGINE=1)
 endif()
 target_compile_options(streamhub_core PUBLIC -Wall -Wextra)
 
+# Bind the compositor's idle inhibitor to the actual playback surface. Older
+# desktop Qt builds without the native window API retain the D-Bus fallback.
+find_package(Qt6GuiPrivate QUIET)
+pkg_check_modules(WAYLAND QUIET IMPORTED_TARGET wayland-client)
+find_program(WAYLAND_SCANNER wayland-scanner)
+pkg_get_variable(PROTOCOLS wayland-protocols pkgdatadir)
+set(IDLE_XML "${PROTOCOLS}/unstable/idle-inhibit/idle-inhibit-unstable-v1.xml")
+if(TARGET PkgConfig::WAYLAND AND WAYLAND_SCANNER AND EXISTS "${IDLE_XML}")
+  add_custom_command(OUTPUT streamhub-idle.h streamhub-idle.c
+    COMMAND ${WAYLAND_SCANNER} client-header ${IDLE_XML} streamhub-idle.h
+    COMMAND ${WAYLAND_SCANNER} private-code ${IDLE_XML} streamhub-idle.c
+    DEPENDS ${IDLE_XML} VERBATIM)
+  add_library(streamhub_idle STATIC streamhub-idle.c streamhub-idle.h)
+  target_include_directories(streamhub_idle PUBLIC "${CMAKE_CURRENT_BINARY_DIR}")
+  target_link_libraries(streamhub_idle PUBLIC PkgConfig::WAYLAND)
+endif()
+if(TARGET streamhub_idle AND TARGET Qt6::GuiPrivate AND Qt6Gui_VERSION VERSION_GREATER_EQUAL "6.10")
+  target_link_libraries(streamhub_core PRIVATE Qt6::GuiPrivate streamhub_idle)
+  target_compile_definitions(streamhub_core PRIVATE STREAMHUB_WAYLAND_IDLE=1)
+  set(XDG_SHELL_XML "${PROTOCOLS}/stable/xdg-shell/xdg-shell.xml")
+  if(EXISTS "${XDG_SHELL_XML}" AND Qt6Gui_VERSION VERSION_GREATER_EQUAL "6.11")
+    add_custom_command(OUTPUT streamhub-xdg.h
+      COMMAND ${WAYLAND_SCANNER} client-header ${XDG_SHELL_XML} streamhub-xdg.h
+      DEPENDS ${XDG_SHELL_XML} VERBATIM)
+    target_sources(streamhub_core PRIVATE streamhub-xdg.h)
+    target_compile_definitions(streamhub_core PRIVATE STREAMHUB_WAYLAND_IDENTITY=1)
+  endif()
+endif()
+
 add_executable(streamhub src/main.cpp src/resources.qrc)
 target_link_libraries(streamhub PRIVATE streamhub_core)
+if(TARGET Qt6::WebEngineQuick)
+  target_link_libraries(streamhub PRIVATE Qt6::WebEngineQuick)
+  target_compile_definitions(streamhub PRIVATE OMARCHY_HAS_WEBENGINE=1)
+endif()
+add_executable(streamhub-youtube src/main.cpp src/resources.qrc)
+target_compile_definitions(streamhub-youtube PRIVATE STREAMHUB_YOUTUBE=1)
+target_link_libraries(streamhub-youtube PRIVATE streamhub_core)
 
+pkg_check_modules(OPUS REQUIRED IMPORTED_TARGET opus)
 add_executable(streamhub-siri-remote remote/siri_remote_daemon.cpp)
+target_link_libraries(streamhub-siri-remote PRIVATE PkgConfig::OPUS)
 target_compile_options(streamhub-siri-remote PRIVATE -Wall -Wextra)
 
 if(TARGET PkgConfig::WPEWEBKIT)
   add_executable(streamhub-wpe wpe/streamhub_wpe.cpp)
   target_link_libraries(streamhub-wpe PRIVATE PkgConfig::WPEWEBKIT)
   target_compile_options(streamhub-wpe PRIVATE -Wall -Wextra)
+  pkg_check_modules(WPE_GST QUIET IMPORTED_TARGET gstreamer-1.0)
+  if(TARGET PkgConfig::WPE_GST)
+    target_link_libraries(streamhub-wpe PRIVATE PkgConfig::WPE_GST)
+    target_compile_definitions(streamhub-wpe PRIVATE STREAMHUB_GST_BUNDLE=1)
+  endif()
+  pkg_check_modules(WPE_WAYLAND QUIET IMPORTED_TARGET wpe-platform-wayland-2.0)
+  if(TARGET streamhub_idle AND TARGET PkgConfig::WPE_WAYLAND)
+    target_link_libraries(streamhub-wpe PRIVATE PkgConfig::WPE_WAYLAND streamhub_idle)
+    target_compile_definitions(streamhub-wpe PRIVATE STREAMHUB_WPE_IDLE=1)
+    set(ACTIVATION_XML "${PROTOCOLS}/staging/xdg-activation/xdg-activation-v1.xml")
+    if(EXISTS "${ACTIVATION_XML}")
+      add_custom_command(OUTPUT streamhub-activation.h streamhub-activation.c
+        COMMAND ${WAYLAND_SCANNER} client-header ${ACTIVATION_XML} streamhub-activation.h
+        COMMAND ${WAYLAND_SCANNER} private-code ${ACTIVATION_XML} streamhub-activation.c
+        DEPENDS ${ACTIVATION_XML} VERBATIM)
+      target_sources(streamhub-wpe PRIVATE streamhub-activation.c streamhub-activation.h)
+      target_compile_definitions(streamhub-wpe PRIVATE STREAMHUB_WPE_ACTIVATION=1)
+    endif()
+  endif()
 endif()
 
 # The tests load the real Main.qml, so they carry the resources too.
 enable_testing()
+add_executable(innertube_tests tests/innertube_tests.cpp)
+target_link_libraries(innertube_tests PRIVATE streamhub_core Qt6::Test)
+add_test(NAME innertube_tests COMMAND innertube_tests)
+add_executable(innertube_benchmark EXCLUDE_FROM_ALL tests/innertube_benchmark.cpp)
+target_link_libraries(innertube_benchmark PRIVATE streamhub_core)
+add_executable(innertube_media EXCLUDE_FROM_ALL tests/innertube_media.cpp)
+target_link_libraries(innertube_media PRIVATE streamhub_core)
 add_executable(streamhub_tests tests/streamhub_tests.cpp src/resources.qrc)
 target_link_libraries(streamhub_tests PRIVATE streamhub_core Qt6::Test)
+add_executable(dictation_tests tests/dictation.cpp)
+target_link_libraries(dictation_tests PRIVATE PkgConfig::OPUS)
+add_test(NAME dictation_tests COMMAND dictation_tests)
 add_test(NAME streamhub_tests COMMAND streamhub_tests)
 set_tests_properties(streamhub_tests PROPERTIES ENVIRONMENT QT_QPA_PLATFORM=offscreen)
 
 # `cmake --install build --prefix ~/.local` puts the app in the launcher
 # before it is packaged; a package installs the same files under /usr.
 include(GNUInstallDirs)
-install(TARGETS streamhub streamhub-siri-remote RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
+install(TARGETS streamhub streamhub-youtube streamhub-siri-remote streamhub-open RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
 if(TARGET streamhub-wpe)
   install(TARGETS streamhub-wpe RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
+endif()
+function(install_streamhub_provider id)
+  install(FILES share/org.omarchy.streamhub-${id}.desktop DESTINATION ${CMAKE_INSTALL_DATADIR}/applications)
+  install(FILES share/icons/${id}.svg DESTINATION ${CMAKE_INSTALL_DATADIR}/icons/hicolor/scalable/apps
+          RENAME org.omarchy.streamhub-${id}.svg)
+endfunction()
+install_streamhub_provider(youtube)
+if(TARGET streamhub-wpe)
+  install_streamhub_provider(iplayer)
 endif()
 install(FILES share/streamhub.desktop DESTINATION ${CMAKE_INSTALL_DATADIR}/applications)
 install(FILES share/streamhub.svg DESTINATION ${CMAKE_INSTALL_DATADIR}/icons/hicolor/scalable/apps)
 install(FILES LICENSE DESTINATION ${CMAKE_INSTALL_DATADIR}/licenses/streamhub)
+
+add_executable(tv_ui tests/tv_ui.cpp src/resources.qrc)
+target_link_libraries(tv_ui PRIVATE streamhub_core Qt6::Test)
+add_test(NAME tv_ui COMMAND tv_ui)
+set_tests_properties(tv_ui PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_QUICK_BACKEND=software" TIMEOUT 60)
+
+option(STREAMHUB_TEST_SMALL_ARM "Exercise the low-memory ARM mpv options during host tests" OFF)
+if(STREAMHUB_TEST_SMALL_ARM)
+  target_compile_definitions(streamhub_core PRIVATE STREAMHUB_TEST_SMALL_ARM=1)
+endif()
+
+add_executable(wpe_tests tests/wpe_tests.cpp)
+target_link_libraries(wpe_tests PRIVATE streamhub_core Qt6::Test)
+if(TARGET streamhub-wpe)
+  target_link_libraries(wpe_tests PRIVATE PkgConfig::WPEWEBKIT)
+  target_compile_definitions(wpe_tests PRIVATE TEST_WPE_PLATFORM=1)
+  add_dependencies(wpe_tests streamhub-wpe)
+endif()
+add_test(NAME wpe_tests COMMAND wpe_tests)
+set_tests_properties(wpe_tests PROPERTIES TIMEOUT 45)
