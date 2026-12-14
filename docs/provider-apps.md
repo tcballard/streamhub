@@ -8,13 +8,34 @@ Open **YouTube (StreamHub)** or **BBC iPlayer** directly from the Omarchy applic
 | BBC iPlayer | `streamhub-open --provider iplayer` | `org.omarchy.streamhub-iplayer` |
 | StreamHub | `streamhub` | `streamhub` |
 
+## Manage apps
+
+Open **Apps & accounts** with **Ctrl+,**, the TV sidebar **+** or the compact **Apps** button. Select a name to open it. Use Up and Down for providers, Left and Right for actions, Select to confirm and Menu to return. The manager remembers the last provider for the session.
+
+- **Add app** creates a launcher and adds the provider to the sidebar. Existing Hub-only preferences stay in place until changed.
+- **Hide app** removes the launcher and hides the web provider in the Hub. It keeps settings, history and accounts. YouTube remains the Hub home view. **Hide in hub** removes a sidebar-only service.
+- **Custom app** or **Custom service** on TV adds a media server. Use a stable web address without credentials, tokens or temporary links. Prefer HTTPS. Sign in on the service itself. **Forget** removes a custom definition after confirmation. Sign out in the service to end an account session.
+
+```sh
+streamhub apps list --json
+streamhub apps enable plex
+streamhub apps disable plex
+streamhub apps import examples/library.json
+streamhub-open --provider custom-library
+streamhub apps disable custom-library
+```
+
+The [example](../examples/library.json) targets a local server on port 8096. Edit the address before importing. Supply a flat UTF-8 JSON object up to 16 KiB with `name` and `url`. Optional fields are `id` (up to 48 characters including `custom-`, followed by lowercase letters or digits in hyphen-separated groups), `color` (`#RRGGBB`) and `engine` (`wpe`). Reimporting the same definition enables it again. Conflicting IDs, commands, icon downloads and extra fields are rejected.
+
+The CLI runs locally without a player. Its `enabled` flag denotes a visible shortcut and `inHub` describes the sidebar. Reopen the manager after CLI changes. The settings file defaults to `~/.config/stream/services.json`. Launchers under the user’s XDG data directory contain a name and ID. The player resolves custom addresses privately at launch and refuses stale shortcuts for disabled custom apps. Hiding a packaged entry creates a per-user override.
+
 ## What runs
 
 The desktop entries use a small GLib launcher. It contacts the native owner on the session bus or asks the same web provider to raise its window. With no matching owner it replaces itself with the player from the same installation. A delayed native reply does not trigger a duplicate command. The launcher adds no idle process. The direct commands `streamhub-youtube` and `streamhub-wpe --provider iplayer` still work. Home can raise a matched window directly through Quickshell. See [the separate timings for each path](provider-performance.md).
 
 YouTube uses Qt Quick, the C++ InnerTube client and a player created only during playback. The desktop YouTube executable omits Qt WebEngine. ARM uses one executable for the hub and YouTube. The launcher passes `--youtube` to that executable. No background launcher or indexing service runs.
 
-The hub and native YouTube share their existing library, player and MPRIS name. Reopening either app activates that view in the existing process. The first launcher determines which browser backend the shared session can use. A desktop session started from YouTube uses the lightweight web helper for other services. A session started from a hub built with WebEngine retains that engine until exit. Native and WPE windows are separate processes. Close an unused web app to reclaim its browser memory.
+The hub and native YouTube share their existing library, player and MPRIS name. Reopening either app activates that view in the existing process. Published web apps open in WPE from the Hub or their icons. Hub-only services can use Qt WebEngine on supported desktops. WPE and WebEngine have separate cookie stores. Changing engines can require a new sign-in. Close unused web apps to reclaim memory.
 
 The iPlayer launcher opens the actual BBC website in WPE. Other web providers can also run directly. Use `streamhub-wpe --list-providers` for the current identifiers and `streamhub-wpe --provider ID` to launch one. The default package adds two shortcuts. Optional entries use the same WPE program with separate names, icons and Wayland app IDs. WPE serializes access to the existing browser profile. Reopening the same service keeps the current page. Switching to another web provider closes the current page before handing over the profile. Sign-in, regional availability, consent and DRM remain under the provider's control.
 
@@ -48,7 +69,7 @@ A failed first media open after a playable YouTube response can request one fres
 
 ### TV remote and audio focus
 
-[Omarchy TV Remote](https://github.com/tcballard/omarchy-tv-remote) 0.8 uses a single adaptive QML plugin and the same C++17 controller source on ARM64 and x86-64. A dedicated key on each controller opens one pinned OpenSSH connection while the panel is visible. The TV runs a restricted native receiver. Python is used for setup and tests. Local playback continues with the controller closed. Existing paired 0.7 installations can retain their matching receiver.
+[Omarchy TV Remote](https://github.com/tcballard/omarchy-tv-remote) 0.8 uses a single adaptive QML plugin and the same C++17 controller source on ARM64 and x86-64. A dedicated key on each controller opens one pinned OpenSSH connection while the panel is visible. The TV runs a restricted native receiver. Python is used for setup and tests. Local playback continues with the controller closed. Existing paired 0.7 installations can retain their matching receiver. Custom web controls and typing require the [0.8.1 receiver upgrade](https://github.com/tcballard/omarchy-tv-remote/blob/main/docs/maintenance.md#custom-streamhub-apps) after any paired migration.
 
 On iPlayer in TV mode, pressing Select on a programme records a numeric link identifier on the current WebKit history item. When Back rebuilds the list, the browser can focus the same programme even if the order changed. Focus restoration yields to new input, another focused control or a modal. It keeps no page contents or links on disk and adds no persistent background polling.
 
@@ -58,7 +79,7 @@ Play/Pause requires a single eligible top-level media element. Cross-origin fram
 
 ## Build and reversible desktop install
 
-Use the dependencies in the [project README](../README.md). Building both shortcuts requires WPE WebKit and WPE Platform 2.0. For current Wayland window identity and idle support install matching Qt GUI private headers, wayland-scanner and wayland-protocols. A staged install uses Python 3 and a fresh destination. By default it installs four user executables, two launchers and two icons. Keep the ordinary hub entry from the existing installation. For a fresh installation the standard CMake install also includes the hub and remote executable.
+Use the dependencies in the [project README](../README.md). Building both shortcuts requires WPE WebKit 2.0, WPE Platform 2.0 and json-c. For current Wayland window identity and idle support install matching Qt GUI private headers, wayland-scanner and wayland-protocols. A staged install uses Python 3 and a fresh destination. By default it installs four executables and three launchers with icons for StreamHub, YouTube and BBC iPlayer. Keep `~/.local/bin` on the session PATH.
 
 ```bash
 (
@@ -74,9 +95,9 @@ Use the dependencies in the [project README](../README.md). Building both shortc
 )
 ```
 
-To add extra app entries, append `--also netflix --also plex` to the stage command, or `--all-providers` for the complete set. Use `--also` with any of `netflix`, `prime`, `disney`, `max`, `appletv`, `twitch`, `paramount`, `itvx`, `plex` and `jellyfin`. These shortcuts start no background processes. Jellyfin uses the existing local service address. Installation is additive. Roll back an optional group to remove it.
+To add extra app entries, append `--also netflix --also plex` to the stage command, or `--all-providers` for the complete set. Use `--also` with any of `netflix`, `prime`, `disney`, `max`, `appletv`, `twitch`, `paramount`, `itvx`, `plex` and `jellyfin`. These shortcuts start no background processes. Jellyfin uses the existing local service address. The full set has 13 entries including the Hub. Updates preserve existing launchers and opt-outs. Use Apps & accounts for later changes.
 
-Close running StreamHub apps first. Keep the printed update ID. Repeating an unchanged installation verifies the files and creates no new backup. Rollback checks the backups and current files before changing anything. Restore updates newest first so later shortcuts keep their shared launcher. If interrupted, use the printed ID before installing again. Rollback preserves later edits. Run the following from the project checkout, substituting your ID.
+Close running StreamHub apps first. Keep the printed update ID. Repeating an unchanged installation verifies the files and creates no new backup. Rollback checks the backups and current files before changing anything. Restore updates newest first so later shortcuts keep their shared launcher. If interrupted, use the printed ID before installing again. Rollback preserves later edits. Use the matching installer or a checkout supporting version 2 rollback plans. Substitute the printed ID below. Later app choices and profile data remain in place.
 
 ```bash
 bin/provider-apps rollback UPDATE_ID
@@ -114,7 +135,7 @@ The staging tool checks package versions, hashes and signatures before extractin
 
 ### Standalone Apple TV HD install
 
-Use this path for a personal or shared **Apple TV HD running Omarchy Linux from an Orchard USB root**. It installs the two players and the provider shortcuts as the desktop user. It needs no private Orchard repository, remote pairing, fixed IP address or administrator identity. It leaves the remote, Siri daemon, shell settings, profiles and existing combined hub shortcut alone. On a new installation the launcher shows the selected providers. Run `streamhub` for the combined view.
+Use this path for a personal or shared **Apple TV HD running Omarchy Linux from an Orchard USB root**. It installs the two players and the provider shortcuts as the desktop user. It needs no private Orchard repository, remote pairing, fixed IP address or administrator identity. It leaves the remote, Siri daemon, shell settings, profiles and existing combined hub shortcut alone. Fresh installs include the Hub and two provider icons. Use a native Linux build with CMake on other compatible devices.
 
 Build against a matching j42d SDK as described in the [README](../README.md#build-test--install). Use the AArch64 cross-compiler, matching Qt 6 host tools, pkg-config, make, wayland-scanner and Wayland protocols. Use a trusted SDK or extract one from an offline image. The ARM build uses the Git commit time for clean Qt resources. Set `SOURCE_DATE_EPOCH` to the same Unix timestamp when reproducing a build outside Git. The following commands use Bash, GNU tar and gzip. Run them at the repository root on the build machine.
 
@@ -132,7 +153,7 @@ Build against a matching j42d SDK as described in the [README](../README.md#buil
 )
 ```
 
-Add `--also jellyfin` or `--all-providers` to the stage command if wanted. The default includes YouTube and BBC iPlayer. The TV needs its own Qt Quick, Wayland, mpv, WPE WebKit 2.0 and GStreamer packages. Provider availability still depends on the service, account, region and installed codecs. The graphical session must include `~/.local/bin` on its command search path.
+Add `--also jellyfin` or `--all-providers` to the stage command if wanted. The default includes YouTube and BBC iPlayer. The TV needs its own Qt Quick, Wayland, mpv, WPE WebKit 2.0, json-c and GStreamer packages. Provider availability still depends on the service, account, region and installed codecs. The graphical session must include `~/.local/bin` on its command search path.
 
 **Keep the live disk server and USB cable connected.** Identify the TV independently of its address. Use its local desktop or an already verified host key. Transfer only the archive to a new private directory on the verified TV using a trusted connection. Compare the archive's SHA256 digest against the build machine before extracting. A phone may present the same USB address. Stop on any mismatch.
 
@@ -219,7 +240,7 @@ Review the device identity and capture baseline measurements. With the app and r
 
 The paired updater checks USB identity, pinned SSH host key, board and live USB root. It installs the two core programs and TV receiver with the matching XPS client. The provider step reuses the verifier, checks the archive and requires those exact ARM binaries on the guest. It installs the native entry point, the lightweight launcher, icons and desktop files. The same `--also` and `--all-providers` options work with `bin/tv-provider-apps install`. Keep both rollback IDs. The broad Orchard archive by itself does not install the desktop entries. Use the instructions in the sibling project at `../n61-omarchy/shell-plugins/io.github.tcballard.tvremote/README.md` for the separately staged phone plugin. Preserve the existing pairing records.
 
-Render the Orchard Sync TV shell patch after the launcher install. It adds the two tiles only to recognized stock TV docks with valid launchers. It preserves custom pins and folders. The TV uses the short label YouTube for the stock YouTube (StreamHub) entry on the eight-tile dock. Regenerate an enabled Today overlay from the updated base Home plugin before enabling its checksum guard. Always retain the original base files as input for the next generation. The existing overlay already contains the Today changes. See `../orchard-sync/patches/tv-today/README.md` in the sibling project. The phone and tablet shell layouts are left alone. The ARM package is built against the j42d SDK. Confirm the target libraries and renderer on a phone or tablet before using a build there.
+Render the Orchard Sync TV shell patch after the launcher install. It adds the two tiles only to recognized stock TV docks with valid launchers. The current Home patch refreshes visibility while running. It preserves custom pins and folders, hides unavailable providers and adds an Apps folder when needed to reach other providers. The TV uses the short label YouTube for the stock YouTube (StreamHub) entry on the eight-tile dock. Regenerate an enabled Today overlay from the updated base Home plugin before enabling its checksum guard. Always retain the original base files as input for the next generation. The existing overlay already contains the Today changes. See `../orchard-sync/patches/tv-today/README.md` in the sibling project. The phone and tablet shell layouts are left alone. The ARM package is built against the j42d SDK. Confirm the target libraries and renderer on a phone or tablet before using a build there.
 
 To undo the TV change, close both apps and remote panels. Use the provider ID first, then the paired deployment ID. Restore the matching phone plugin if updated. Render the shell patch again to remove default tiles whose launchers are gone.
 
@@ -268,6 +289,9 @@ for form in phone tablet tv laptop desktop; do
     python3 -B tests/provider_wayland.py build/apps --form "$form" --out "$out/$form"
 done
 python3 -B tests/provider_wayland.py build/apps --hub-first --form laptop --out "$out/hub-first"
+python3 -IB tests/provider_manager.py build/apps
+python3 -B tests/wpe_wayland.py build/apps/streamhub-wpe --hub-entry --out "$out/hub-entry"
+python3 -B tests/wpe_wayland.py build/apps/streamhub-wpe --custom-entry --form phone --out "$out/custom"
 python3 -B tests/provider_wayland.py build/apps --form tv --refocus-cycles 24 --out "$out/refocus"
 ```
 

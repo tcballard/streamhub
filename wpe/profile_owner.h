@@ -12,6 +12,19 @@
 
 namespace web {
 
+// Only stable IDs may be used in an app ID or FIFO name. The launcher
+// checks the grammar here and WPE resolves the current settings separately.
+inline bool customId(std::string_view id) {
+    if (id.size() > 48 || id.substr(0, 7) != "custom-") return false;
+    bool word = false;
+    for (char c : id.substr(7)) {
+        if ((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')) word = true;
+        else if (word && c == '-') word = false;
+        else return false;
+    }
+    return word;
+}
+
 // The old Hub helper and all provider apps share one existing WebKit profile.
 // Lock the directory itself before opening any database. An inherited lock
 // must never survive exec of a WebKit worker. The two local FIFOs are for
@@ -106,6 +119,8 @@ public:
     }
 
     // The lightweight launcher may raise a matching, already open window.
+    // Only built-ins can skip loading settings. A custom service may have
+    // been disabled or removed since its window opened.
     // No creation, locking or release requests. A stale FIFO has no reader,
     // so the non-blocking open fails. Callers handle SIGPIPE on owner exit.
     static bool activateExisting(const char *profile, const char *runtimeRoot, const Site *site,
@@ -123,7 +138,8 @@ public:
     Result acquire(const char *profile, const char *runtimeRoot, const Site *site,
                    const std::string &token, int timeoutMs = 5000) {
         if (directory >= 0 || !profile || !runtimeRoot || !*runtimeRoot
-            || (site && site != provider(site->id)) || g_mkdir_with_parents(profile, 0700))
+            || (site && (!site->id || (site != provider(site->id) && !customId(site->id))))
+            || g_mkdir_with_parents(profile, 0700))
             return Result::Error;
         directory = open(profile, O_DIRECTORY | O_RDONLY | O_CLOEXEC);
         struct stat status{};

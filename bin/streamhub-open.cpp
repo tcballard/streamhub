@@ -47,8 +47,9 @@ bool activateProvider(const web::Site *site) {
 
 int main(int argc, char **argv) {
     const bool youtube = argc == 2 && !std::strcmp(argv[1], "--youtube");
-    const auto *site = argc == 3 && !std::strcmp(argv[1], "--provider") ? web::provider(argv[2]) : nullptr;
-    if (!youtube && !site) {
+    const char *id = argc == 3 && !std::strcmp(argv[1], "--provider") ? argv[2] : "";
+    const auto *site = web::provider(id);
+    if (!youtube && !site && !web::customId(id)) {
         std::fputs("Usage: streamhub-open --youtube | --provider ID\n", stderr);
         return 2;
     }
@@ -60,7 +61,7 @@ int main(int argc, char **argv) {
             std::fputs("StreamHub did not confirm activation\n", stderr);
             return 1;
         }
-    } else if (activateProvider(site)) {
+    } else if (site && activateProvider(site)) {
         return 0;
     }
     if (previous != SIG_ERR) std::signal(SIGPIPE, previous);
@@ -72,7 +73,9 @@ int main(int argc, char **argv) {
     g_autofree char *dir = g_path_get_dirname(self);
     g_autofree char *target = g_build_filename(dir, youtube ? "streamhub-youtube" : "streamhub-wpe", nullptr);
     if (youtube) execl(target, target, static_cast<char *>(nullptr));
-    else execl(target, target, "--provider", site->id, static_cast<char *>(nullptr));
+    // Custom shortcuts contain only the ID. Always recheck the current
+    // settings in WPE, even when a matching window is already open.
+    else execl(target, target, "--provider", id, static_cast<char *>(nullptr));
     std::perror("Cannot start the matching StreamHub player");
     return 1;
 }

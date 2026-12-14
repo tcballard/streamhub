@@ -125,7 +125,9 @@ def run(env):
         return measure_idle(env)
     if args.check in ('ui', 'playback'):
         env['TV_SHOTS'] = str(out)
-        cases = ['providerLayouts', 'thumbnailRecovery', 'providerSearchSwitch', 'mirroredShelf', 'browse', 'customServiceRoundTrip', 'shelf', 'searchAndRecovery', 'historyProtection', 'historyFocus', 'navigationTiming']
+        cases = ['providerLayouts', 'thumbnailRecovery', 'providerSearchSwitch', 'mirroredShelf',
+                 'appManagerLayouts', 'appManagerRoundTrip', 'browse', 'customServiceRoundTrip',
+                 'shelf', 'searchAndRecovery', 'historyProtection', 'historyFocus', 'navigationTiming']
         if args.check == 'playback':
             cases = ['touchPlayback', 'playback', 'captionsAndResume', 'refreshFailedStart', 'mediaServerRefusal', 'retryAndMenuResume', 'queueControls', 'qualityRetainsPlaybackState', 'qualityRefreshFailure', 'desktopAndTvModes']
             env['TV_TEST_CLIP'] = str(clip)

@@ -33,7 +33,9 @@ class TV(unittest.TestCase):
         header = b"\x7fELF\x02\x01\x01" + bytes(11) + b"\xb7\0"
         for name in ("streamhub", "streamhub-open", "streamhub-wpe"):
             (build/name).write_bytes(header + name.encode() + b" --youtube --list-providers")
-        self.env = dict(HOME=str(self.home), PATH="/usr/bin:/bin", LC_ALL="C")
+        self.system = self.home/"system"
+        self.env = dict(HOME=str(self.home), PATH="/usr/bin:/bin", LC_ALL="C",
+                        XDG_DATA_DIRS=str(self.system))
         self.build = build
         self.package()
         with patch.dict(os.environ, self.env, clear=True):
@@ -45,6 +47,7 @@ class TV(unittest.TestCase):
         self.hub = self.bin/"streamhub"
         self.web = self.bin/"streamhub-wpe"
         self.desk = self.prefix/"share/applications"
+        self.icons = self.prefix/"share/icons/hicolor/scalable/apps"
         self.verified = dict(orchard_root=lambda: self.device, tv_runtime=lambda: None)
         self.options = dict(orchard_tv=True, launchers_only=False, check=False)
 
@@ -54,7 +57,8 @@ class TV(unittest.TestCase):
 
     def call(self, method, **args):
         out = io.StringIO()
-        with patch("platform.machine", return_value="aarch64"), patch.dict(self.fn, self.verified), \
+        with patch.dict(os.environ, self.env, clear=True), \
+                patch("platform.machine", return_value="aarch64"), patch.dict(self.fn, self.verified), \
                 contextlib.redirect_stdout(out):
             self.fn[method](SimpleNamespace(**args))
         return out.getvalue()
@@ -107,7 +111,7 @@ class TV(unittest.TestCase):
             self.install(orchard_tv=False)
         with self.assertRaisesRegex(RuntimeError, "only on"):
             self.install(launchers_only=True)
-        self.assertIn("Files to change 8", self.install(check=True))
+        self.assertIn("Files to change 10", self.install(check=True))
         self.assertFalse(self.prefix.exists())
         self.verified["orchard_root"] = lambda: self.device+1
         with self.assertRaisesRegex(RuntimeError, "Unsafe"):
@@ -218,6 +222,41 @@ class TV(unittest.TestCase):
             self.rollback(ticket)
         self.assertEqual(self.hub.read_bytes(), external)
 
+    def install_launchers(self):
+        self.bin.mkdir(parents=True)
+        for path in (self.hub, self.web):
+            path.write_bytes((self.stage/"bin"/path.name).read_bytes())
+            path.chmod(0o755)
+        return self.install(orchard_tv=False, launchers_only=True)
+
+    def test_replayed_launcher_rollback_preserves_reenabled_entry(self):
+        ticket = self.install_launchers()
+        self.assertTrue(ticket.startswith("update-"))
+        entry = self.desk/"org.omarchy.streamhub-youtube.desktop"
+        canonical = entry.read_bytes()
+        entry.write_bytes(canonical + b"X-StreamHub-Managed=true\nHidden=true\nNoDisplay=true\n")
+        self.rollback(ticket)
+        self.assertIn("verified 0", self.rollback(ticket))
+        entry.write_bytes(canonical)
+        with self.assertRaisesRegex(RuntimeError, "no longer active"):
+            self.rollback(ticket)
+        self.assertEqual(entry.read_bytes(), canonical)
+        self.assertTrue((self.icons/(entry.stem+".svg")).exists())
+
+    def test_legacy_launcher_plans_without_history_still_restore(self):
+        self.desk.mkdir(parents=True)
+        (self.desk/"streamhub.desktop").write_bytes(b"existing")
+        ticket = self.install_launchers()
+        plan = self.store/ticket/"plan.json"
+        flat = json.loads(plan.read_text())["files"]
+        self.assertEqual(len(flat), 6)
+        plan.write_text(json.dumps(flat))
+        (self.store/"history.json").unlink()
+        self.assertIn("verified 6", self.rollback(ticket))
+        self.assertTrue(self.hub.exists() and self.web.exists())
+        self.assertEqual((self.desk/"streamhub.desktop").read_bytes(), b"existing")
+        self.assertFalse((self.desk/"org.omarchy.streamhub-youtube.desktop").exists())
+
     def test_package_changes_during_install(self):
         read = self.fn["verified_bytes"]
 
@@ -301,8 +340,104 @@ class TV(unittest.TestCase):
             p.write_bytes(b"fixture")
         stamp = [(p.stat().st_ino, p.read_bytes()) for p in paths]
         ticket = self.install()
+        self.assertFalse((self.icons/"streamhub.svg").exists())
+        self.assertEqual(stamp, [(p.stat().st_ino, p.read_bytes()) for p in paths])
         self.rollback(ticket)
         self.assertEqual(stamp, [(p.stat().st_ino, p.read_bytes()) for p in paths])
+
+    def test_system_entries_and_separately_supplied_icons(self):
+        for source in (self.system/"applications/streamhub.desktop",
+                       self.system/"applications/org.omarchy.streamhub-iplayer.desktop",
+                       self.system/"pixmaps/org.omarchy.streamhub-youtube.png"):
+            source.parent.mkdir(parents=True, exist_ok=True)
+            source.write_bytes(b"fixture")
+        ticket = self.install()
+        self.assertEqual([p.name for p in self.desk.iterdir()], ["org.omarchy.streamhub-youtube.desktop"])
+        self.assertFalse(self.icons.exists())
+        self.rollback(ticket)
+        (self.system/"applications/streamhub.desktop").unlink()
+        icon = self.prefix/"share/icons/hicolor/128x128/apps/streamhub.png"
+        icon.parent.mkdir(parents=True)
+        icon.write_bytes(b"custom")
+        ticket = self.install()
+        self.assertTrue((self.desk/"streamhub.desktop").exists())
+        self.assertFalse((self.icons/"streamhub.svg").exists())
+        self.rollback(ticket)
+        self.assertEqual(icon.read_bytes(), b"custom")
+
+    def test_rollback_after_provider_opt_out(self):
+        ticket = self.install()
+        preserved = {}
+        for provider in ("youtube", "iplayer"):
+            name = "org.omarchy.streamhub-" + provider
+            entry = self.desk/(name+".desktop")
+            entry.write_bytes(entry.read_bytes() + b"X-StreamHub-Managed=true\nHidden=true\nNoDisplay=true\n")
+            for path in (entry, self.icons/(name+".svg")):
+                preserved[path] = (path.stat().st_ino, path.read_bytes())
+        self.assertIn("Already installed", self.install())
+        self.rollback(ticket)
+        self.assertFalse(self.hub.exists())
+        self.assertFalse((self.desk/"streamhub.desktop").exists())
+        self.assertIn("verified 0", self.rollback(ticket))
+        self.rollback(self.install())
+        self.assertEqual(preserved, {p: (p.stat().st_ino, p.read_bytes()) for p in preserved})
+
+    def test_rollback_after_reenabling_with_managed_icon(self):
+        name = "org.omarchy.streamhub-iplayer"
+        shared = self.system/"pixmaps"/(name+".png")
+        shared.parent.mkdir(parents=True)
+        shared.write_bytes(b"original")
+        ticket = self.install()
+        self.assertFalse((self.icons/(name+".svg")).exists())
+        entry = self.desk/(name+".desktop")
+        art = self.icons/(name+"-managed.svg")
+        art.write_bytes(b"managed")
+        shown = entry.read_text().replace("Icon="+name, "Icon="+art.stem) + "X-StreamHub-Managed=true\n"
+        entry.write_text(shown)
+        self.rollback(ticket)
+        self.assertEqual(entry.read_text(), shown)
+        self.assertEqual(art.read_bytes(), b"managed")
+        self.assertEqual(shared.read_bytes(), b"original")
+        self.assertFalse(self.hub.exists())
+
+    def test_unrecognized_provider_edits_block_rollback(self):
+        ticket = self.install()
+        entry = self.desk/"org.omarchy.streamhub-youtube.desktop"
+        original = entry.read_bytes()
+        valid = original + b"X-StreamHub-Managed=true\nHidden=true\nNoDisplay=true\n"
+        for old, new in ((b"--youtube", b"--provider iplayer"), (b"TryExec=streamhub-open", b"TryExec=other"),
+                         (b"StartupWMClass=org.", b"StartupWMClass=other."),
+                         (b"Name=YouTube", b"Name=Custom"),
+                         (b"Hidden=true", b"Hidden=false"), (b"Hidden=true", b"Hidden=false\nHidden=true"),
+                         (b"X-StreamHub-Managed", b"[Other]\nX-StreamHub-Managed"),
+                         (b"X-StreamHub-Managed=true", b"X-StreamHub-Managed=false")):
+            changed = valid.replace(old, new)
+            entry.write_bytes(changed)
+            with self.subTest(field=old), self.assertRaisesRegex(RuntimeError, "preserving"):
+                self.rollback(ticket)
+            self.assertEqual(entry.read_bytes(), changed)
+            self.assertTrue(self.hub.exists())
+        entry.write_bytes(original)
+        self.rollback(ticket)
+
+    def test_entry_created_while_installing(self):
+        entry = self.desk/"streamhub.desktop"
+        link = os.link
+
+        def intervene(src, dst):
+            if dst == entry:
+                entry.write_bytes(content)
+                entry.chmod(0o644)
+            link(src, dst)
+
+        for content in (b"new user shortcut", (self.stage/entry.relative_to(self.prefix)).read_bytes()):
+            with patch("os.link", intervene), self.assertRaises(FileExistsError):
+                self.install()
+            self.assertEqual(entry.read_bytes(), content)
+            self.assertFalse(self.hub.exists())
+            self.assertFalse((self.desk/"org.omarchy.streamhub-youtube.desktop").exists())
+            self.assertEqual(self.fn["history"](), ([], False))
+            entry.unlink()
 
 
 if __name__ == "__main__":

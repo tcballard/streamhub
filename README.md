@@ -6,13 +6,22 @@ A fast, zero-Python, theme-native media streaming hub for **Omarchy** desktops (
 
 ## Provider launchers
 
-Open **YouTube (StreamHub)** with `streamhub-open --youtube` or **BBC iPlayer** with `streamhub-open --provider iplayer`. Both commands can raise a running app without loading a second player. The direct commands `streamhub-youtube` and `streamhub-wpe --provider iplayer` still work. The original StreamHub entry remains available. Run `streamhub-wpe --list-providers` to discover other web launchers. For example, `bin/provider-apps stage --build build/apps --out build/provider-stage --also netflix --also plex` creates a four-app bundle in a fresh directory. Replace the two `--also` arguments with `--all-providers` to stage all twelve. See [provider apps](docs/provider-apps.md) for device layouts, privacy defaults, tests, installation and rollback. See the [app switching and remote measurements](docs/provider-performance.md) and the [initial XPS results and compatibility matrix](docs/provider-validation.md).
+Install StreamHub once. Open **Apps & accounts** with **Ctrl+,**, **+** on the TV sidebar or **Apps** on a small screen. Choose **Add app** beside a provider to give it its own launcher. **Hide app** keeps the account and settings. YouTube and BBC iPlayer have their own icons by default. Add a private media server with **Custom app** or import a small JSON file.
+
+```sh
+streamhub apps list
+streamhub apps enable twitch
+streamhub apps import examples/library.json
+streamhub apps disable twitch
+```
+
+Each icon starts the player on demand. There is no resident manager or background player per provider. See the [setup, app definitions and rollback guide](docs/provider-apps.md), [app switching measurements](docs/provider-performance.md) and [compatibility matrix](docs/provider-validation.md).
 
 ## Features
 
 - **Pure C++ YouTube engine (zero Python / zero `yt-dlp`)**: Direct InnerTube search (`ANDROID_VR`), signed-in Home / Subscriptions / Watch Later feeds (via Chromium/Chrome/Firefox cookie reader), hover/focus stream pre-resolution, and embedded `libmpv` playback.
 - **In-window cinema player**: Custom hover-preview scrub bar, `CC` WebVTT captions (`S`), quality picker (Auto or available resolutions up to 1080p), playback speed (`0.5×`–`2×`), optional **SponsorBlock** auto-skip, Continue Watching resume, Up Next autoplay, MPRIS2 media controls, and automatic screen-sleep inhibition.
-- **Multi-service hub**: Embeds **Netflix, Prime Video, Disney+, Max, BBC iPlayer** (plus toggleable Apple TV+, Twitch, Paramount+, ITVX, Plex, Jellyfin, and custom services via the `+` Services Manager) full-bleed inside the window using optional `Qt6::WebEngineQuick` + Widevine CDM on desktop, with graceful low-RAM fallback on 2 GB `aarch64`.
+- **Apps & accounts** manages 12 built-in providers and custom web apps. Published web apps use WPE WebKit. Hub-only services can use Qt WebEngine when available. Media support, DRM, location and account requirements vary by service.
 - **tvOS 10-foot living-room UX**: Full spatial D-pad navigation across all zones, `--tv` / Makase `tv` mode auto-fullscreen, slide-over **Control Center** (`C`) with PipeWire / Bluetooth audio output switching and Makase mode switching, and a C++ **Apple Siri Remote** BLE daemon (`streamhub-siri-remote`).
 - **Omarchy native**: Live theme reactivity (`colors.toml`, Hyprland corner radius, theme-tinted service icons & Monologue-style app icon) and live i18n.
 
@@ -21,6 +30,7 @@ Open **YouTube (StreamHub)** with `streamhub-open --youtube` or **BBC iPlayer** 
 | Key | Action |
 | --- | --- |
 | `/` | Search YouTube |
+| `Ctrl+,` | Open Apps & accounts |
 | `← / → / ↑ / ↓` | Move focus. While playing, Left/Right seek five seconds and Up raises volume. Down opens TV controls or lowers desktop volume. |
 | `Enter` | Play / activate focused item |
 | `Space` / `K` | Play / Pause |
@@ -39,7 +49,7 @@ Open **YouTube (StreamHub)** with `streamhub-open --youtube` or **BBC iPlayer** 
 
 For an existing installation, follow the [reversible provider installer](docs/provider-apps.md#build-and-reversible-desktop-install). The standard CMake installation below also installs the hub and Siri Remote executable. It does not create rollback records.
 
-Use CMake 3.21+, Qt 6 with Quick, Quick Controls, DBus, SVG and Test, libmpv, libopus, SQLite, OpenSSL, GLib with GIO (`gio-2.0`) and pkg-config. The development and release presets use Ninja. The build script detects ccache. Set `BUILD_JOBS` to override eight parallel jobs. WPE WebKit 2.0 with WPE Platform builds the lightweight web player.
+Use CMake 3.21+, Qt 6 with Quick, Quick Controls, DBus, SVG and Test, libmpv, libopus, SQLite, OpenSSL, GLib with GIO (`gio-2.0`) and pkg-config. The development and release presets use Ninja. The build script detects ccache. Set `BUILD_JOBS` to override eight parallel jobs. WPE WebKit 2.0 with WPE Platform and json-c builds the lightweight web player.
 
 ```bash
 ./bin/build
@@ -57,7 +67,7 @@ Use `--stats` or F8 during playback. `STREAMHUB_STATS=1` additionally writes num
 
 ## Omarchy TV
 
-On an Apple TV HD running Omarchy from an Orchard USB disk, the [standalone TV installer](docs/provider-apps.md#standalone-apple-tv-hd-install) can check the runtime, install both players and add separate provider icons. It works without a private Orchard workstation setup. Keep the disk server connected. The [Omarchy TV Remote](https://github.com/tcballard/omarchy-tv-remote) installs separately on a phone, tablet or computer.
+On an Apple TV HD running Omarchy from an Orchard USB disk, the [standalone TV installer](docs/provider-apps.md#standalone-apple-tv-hd-install) can check the runtime, install both players and add separate provider icons. It works without a private Orchard workstation setup. Keep the disk server connected.
 
 [Omarchy TV Remote](https://github.com/tcballard/omarchy-tv-remote) provides a single controller for phones, tablets, laptops and desktops running Omarchy Linux. Each pairs independently. Use the [shared plugin and TV setup guide](https://github.com/tcballard/omarchy-tv-remote#pair-a-tv) for touch gestures, remote search and playback controls.
 

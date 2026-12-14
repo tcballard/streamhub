@@ -18,11 +18,12 @@ import tempfile
 
 PROVIDERS = ("youtube", "iplayer")
 BASE = ("bin/streamhub", "bin/streamhub-wpe")
+HUB = ("share/applications/streamhub.desktop", "share/icons/hicolor/scalable/apps/streamhub.svg")
 ENTRIES = ("bin/streamhub-youtube", "bin/streamhub-open") + tuple(
     f"share/{sub}/org.omarchy.streamhub-{provider}.{suffix}"
     for provider in PROVIDERS
     for sub, suffix in (("applications", "desktop"), ("icons/hicolor/scalable/apps", "svg")))
-FILES = BASE + ENTRIES
+FILES = BASE + ENTRIES + HUB
 # Additional shortcuts contain no account, URL or profile configuration.
 # Use the existing service art, or the same lettermark as the hub.
 OPTIONAL = {
@@ -52,7 +53,8 @@ def assets(provider):
     return (f"share/applications/{ident}.desktop", f"share/icons/hicolor/scalable/apps/{ident}.svg")
 
 
-ALLOWED = {*FILES, *CODECS, *(name for provider in OPTIONAL for name in assets(provider))}
+LAUNCHERS = dict(assets(provider) for provider in (*PROVIDERS, *OPTIONAL))
+ALLOWED = {*FILES, *CODECS, *LAUNCHERS, *LAUNCHERS.values()}
 HERE = Path(__file__).resolve().parent
 PREFIX = Path.home()/".local"
 STORE = PREFIX/"state/streamhub-providers"
@@ -101,9 +103,14 @@ def write(path, value, mode=0o600, *, durable=False, previous=UNSET):
             os.fchmod(stream.fileno(), mode)
             if durable:
                 os.fsync(stream.fileno())
-        if previous is not UNSET:
-            require(snapshot(path) == previous, f"Concurrent edit to {path.name}")
-        new.replace(path)
+        if previous is None and path.suffix in (".desktop", ".svg"):
+            # Do not replace an entry created from the app while we were staging.
+            os.link(new, path)
+            new.unlink()
+        else:
+            if previous is not UNSET:
+                require(snapshot(path) == previous, f"Concurrent edit to {path.name}")
+            new.replace(path)
         if durable:
             sync_directory(path.parent)
 
@@ -133,6 +140,52 @@ StartupWMClass={ident}
     else:
         art = (HERE.parent/"share/icons"/f"{provider}.svg").read_bytes()
     return {desktop: entry.encode(), icon: art}
+
+
+def existing_assets(members):
+    """Supply missing shortcuts only. A local entry can also be an opt-out."""
+    roots = {PREFIX/"share"}
+    system = os.environ.get("XDG_DATA_DIRS") or "/usr/local/share:/usr/share"
+    for folder in (os.environ.get("XDG_DATA_HOME", ""), *system.split(":")):
+        if Path(folder).is_absolute():
+            roots.add(Path(folder))
+    icon_dirs = [root/"pixmaps" for root in roots]
+    for root in roots:
+        icon_dirs.extend((root/"icons/hicolor").glob("*/apps"))
+    keep = set()
+    for desktop, icon in (HUB, *LAUNCHERS.items()):
+        if desktop not in members:
+            continue
+        if any((root/desktop.removeprefix("share/")).is_file() for root in roots):
+            keep.update((desktop, icon))
+            continue
+        # Do not shadow a separately provided hicolor or pixmaps icon.
+        ident = Path(icon).stem
+        if any((folder/(ident+ext)).is_file() for folder in icon_dirs for ext in (".svg", ".png", ".xpm")):
+            keep.add(icon)
+    return keep
+
+
+def managed_override(name, installed):
+    """Undo only ProviderApps' known edits and verify the exact original file."""
+    path = PREFIX/name
+    if not path.is_file() or path.stat().st_size > 65536:
+        return False
+    content = path.read_bytes()
+    marker = b"X-StreamHub-Managed=true\n"
+    if content.endswith(marker):
+        # Re-enabling without a packaged SVG creates a separately managed icon.
+        icon = b"\nIcon=" + path.stem.encode()
+        if icon + b"-managed\n" not in content:
+            return False
+        original = content[:-len(marker)].replace(icon + b"-managed\n", icon + b"\n", 1)
+    else:
+        mask = marker + b"Hidden=true\n"
+        content = content.removesuffix(b"NoDisplay=true\n")
+        if not content.endswith(mask):
+            return False
+        original = content[:-len(mask)]
+    return sha256(original).hexdigest() == installed["digest"]
 
 
 def private_codecs(folder, arch):
@@ -189,7 +242,9 @@ def stage(args):
                 mode = 0o755
             else:
                 asset = HERE.parent/"share"
-                path = (asset/"icons"/(name.rsplit("-",1)[1])) if name.endswith(".svg") else asset/Path(name).name
+                path = asset/Path(name).name
+                if name.endswith(".svg") and name not in HUB:
+                    path = asset/"icons"/name.rsplit("-", 1)[1]
                 payload, mode = path.read_bytes(), 0o644
             write(out/name, payload, mode)
         extras = {}
@@ -404,10 +459,16 @@ def install_files(data, launchers_only, full_tv, check):
     updates, pending = history()
     if pending:
         raise RuntimeError(f"Interrupted update. Roll back {updates[-1]} first")
+    keep = existing_assets(data["files"])
     plan = {}
     for name in data["files"]:
-        new, old = snapshot(HERE/name), snapshot(PREFIX/name)
+        new = snapshot(HERE/name)
         require(new and new == data["files"][name], f"Package verification failed for {name}")
+        if name in keep:
+            continue
+        old = snapshot(PREFIX/name)
+        if name.startswith("share/"):
+            require(old is None, f"Concurrent edit to {name}")
         if name.startswith("bin/"):
             require(new["mode"] == 0o755, f"Expected an executable program for {name}")
         if launchers_only and name in BASE:
@@ -434,7 +495,8 @@ def install_files(data, launchers_only, full_tv, check):
         if info["old"]:
             write(backup/name, verified_bytes(PREFIX/name, info["old"]), info["old"]["mode"], durable=True)
             require(snapshot(backup/name) == info["old"], f"Backup mismatch for {name}")
-    write(backup/"plan.json", json.dumps(plan, indent=2).encode(), durable=True)
+    # New plans always require their active history entry to make changes.
+    write(backup/"plan.json", json.dumps(dict(version=2, files=plan), indent=2).encode(), durable=True)
     for directory in sorted((p for p in backup.rglob("*") if p.is_dir()), key=lambda p: -len(p.parts)):
         sync_directory(directory)
     sync_directory(backup)
@@ -447,7 +509,13 @@ def install_files(data, launchers_only, full_tv, check):
             dest = PREFIX/name
             data = verified_bytes(HERE/name, info["new"])
             attempted.append(name)
-            write(dest, data, info["new"]["mode"], durable=True, previous=info["old"])
+            try:
+                write(dest, data, info["new"]["mode"], durable=True, previous=info["old"])
+            except FileExistsError:
+                # A racing creator owns the file, even if its bytes happen to match.
+                if name.startswith("share/") and info["old"] is None:
+                    attempted.pop()
+                raise
             require(snapshot(dest) == info["new"], f"Verification failed for {name}")
         record(active)
     except BaseException:
@@ -455,7 +523,7 @@ def install_files(data, launchers_only, full_tv, check):
         # Reverse only our exact output and leave the ticket pending on a conflict.
         replaced = [n for n in attempted if snapshot(PREFIX/n) == plan[n]["new"]]
         restore(plan, backup, replaced)
-        if all(snapshot(PREFIX/n) == item["old"] for n, item in plan.items()):
+        if all(snapshot(PREFIX/n) == plan[n]["old"] for n in attempted):
             record(updates)
         raise
     print("Installed and verified", len(attempted), "files")
@@ -476,28 +544,38 @@ def rollback_files(ticket, device, arm, full_tv):
         raise RuntimeError(f"Roll back the newest update first, {updates[-1]}")
     folder = STORE/ticket
     safe_paths([folder/"plan.json"], device)
-    plan = json.loads((folder/"plan.json").read_text())
+    document = json.loads((folder/"plan.json").read_text())
+    tracked = isinstance(document, dict) and set(document) == {"version", "files"} and document["version"] == 2
+    plan = document["files"] if tracked else document
     require(isinstance(plan, dict) and plan and set(plan) <= ALLOWED, "Invalid rollback plan")
     require(not arm or (not set(plan).intersection(CODECS) and (full_tv or not set(plan).intersection(BASE))),
             "Unexpected TV rollback scope")
     safe_paths([base/name for base in (PREFIX, folder) for name in plan], device)
     if set(plan).intersection(CODECS):
         check_plugin_directory(PREFIX, rollback=True)
+    # App-managed settings are newer than the install. Keep the shortcut and icon so
+    # a later re-enable still works, without relaxing binary or custom-edit checks.
+    keep = set()
+    for name in LAUNCHERS.keys() & plan.keys():
+        if managed_override(name, plan[name]["new"]):
+            keep.update((name, LAUNCHERS[name]))
     names = []
     for name, info in plan.items():
         require(name in ALLOWED, "Unrecognized file in rollback plan")
         old = info["old"]
         if old:
             require(snapshot(folder/name) == old, f"Backup mismatch for {name}")
+        if name in keep:
+            continue
         state = snapshot(PREFIX/name)
         if state == old:
             continue
         require(state == info["new"], f"Changed since installation, preserving {name}")
         names.append(name)
     if names:
-        # A completed TV rollback must never remove a later, matching installation.
-        # Older desktop and launchers-only plans predate the history file.
-        require(not full_tv or updates, "This TV update is no longer active")
+        # Replaying a completed rollback must not remove a re-enabled shortcut.
+        # Only legacy desktop and launchers-only plans can predate history.
+        require(updates or not (tracked or full_tv), "This update is no longer active")
         require_closed_players()
         if updates and not pending:
             record(updates, pending=True)

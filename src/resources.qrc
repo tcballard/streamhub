@@ -10,6 +10,7 @@
         <file>TouchPlayback.qml</file>
         <file>DesktopPlayback.qml</file>
         <file>DesktopDialogs.qml</file>
+        <file>AppManager.qml</file>
         <file>PlaybackStats.qml</file>
         <file alias="Main.qml">Main.qml</file>
         <file alias="WebServicePane.qml">WebServicePane.qml</file>

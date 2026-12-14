@@ -1,5 +1,5 @@
-# Bundled streaming apps for omarchy-streaming.
-# Copy to ~/.config/omarchy-streaming/apps.toml to customize or add more apps.
+# Historical example only. StreamHub does not read this file.
+# Use Apps & accounts or "streamhub apps import" as described in docs/provider-apps.md.
 
 [[apps]]
 id = "youtube"

@@ -1,0 +1,7 @@
+{
+  "id": "custom-library",
+  "name": "My Library",
+  "url": "http://localhost:8096/",
+  "color": "#266757",
+  "engine": "wpe"
+}

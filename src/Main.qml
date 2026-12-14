@@ -426,6 +426,12 @@ ApplicationWindow {
 
     // ─── Keyboard & Siri Remote Shortcuts ──────────────────────────────────
     Shortcut {
+        sequence: "Ctrl+,"
+        autoRepeat: false
+        enabled: !win.standalone && !win.typing && !backend.playing
+        onActivated: servicesModal.open()
+    }
+    Shortcut {
         sequence: "?"
         enabled: help.visible || !win.typing
         onActivated: help.opened ? help.close() : help.open()
@@ -660,7 +666,8 @@ ApplicationWindow {
             } else if (help.opened) {
                 help.close()
             } else if (servicesModal.opened) {
-                servicesModal.close()
+                if (desktopDialogs.item) servicesModal.back()
+                else servicesModal.close()
             } else if (backend.playing) {
                 win.stopAndSave()
             } else if (backend.activeWebUrl.length > 0) {
@@ -1181,36 +1188,50 @@ ApplicationWindow {
     TvMenu {
         id: tvServices
         objectName: backend.tvMode ? "servicesModal" : ""
-        title: qsTr("Services & Accounts")
+        title: qsTr("Apps & accounts")
+        property string lastProvider: ""
+        initialRow: visible ? Math.max(0, backend.allServices.findIndex(s => s.id === lastProvider)) : 0
+        onAboutToHide: {
+            const service = backend.allServices[row]
+            lastProvider = service ? service.id : ""
+        }
         property string confirmId: ""
         property string customName: ""
         property string error: ""
-        footer: error
+        footer: backend.providerError || error
+        onAboutToShow: backend.refreshProviderApps()
         onRowChanged: { confirmId = ""; error = "" }
         onColumnChanged: confirmId = ""
         onClosed: { confirmId = ""; customName = ""; error = "" }
         function provider(svc) {
-            const actions = []
-            if (svc.id === "youtube") {
-                actions.push({label: qsTr("Home"), run: () => { close(); backend.openService(svc.id) }})
-                actions.push({label: qsTr("Sign in"), run: () => { close(); backend.openYouTubeWeb() }})
-            } else {
-                actions.push({label: qsTr("Open"), run: () => { close(); backend.openService(svc.id) }})
-                actions.push({label: svc.enabled ? qsTr("Hide") : qsTr("Show"), run: () => {
-                    backend.toggleService(svc.id)
+            const added = backend.providerApps.indexOf(svc.id) >= 0
+            const youtube = svc.id === "youtube"
+            const change = enabled => {
+                if (backend.setProviderApp(svc.id, enabled))
                     win.railIndex = backend.services.length + 1
-                }})
-                if (svc.custom) actions.push({
-                    label: confirmId === svc.id ? qsTr("Confirm removal") : qsTr("Remove"),
-                    run: () => {
-                        if (confirmId !== svc.id) { confirmId = svc.id; return }
-                        backend.removeCustomService(svc.id)
-                        win.railIndex = backend.services.length + 1
-                        column = 0
-                    }
-                })
             }
-            return {label: (svc.enabled ? "✓  " : "   ") + svc.name, actions: actions}
+            const actions = [
+                {label: youtube ? qsTr("Home") : qsTr("Open"),
+                    run: () => { close(); backend.openService(svc.id) }},
+                {label: added ? qsTr("Hide app") : qsTr("Add app"), minWidth: 106,
+                    run: () => change(!added)}
+            ]
+            if (youtube) actions.push({label: qsTr("Sign in"), run: () => { close(); backend.openYouTubeWeb() }})
+            else if (svc.custom) actions.push({
+                label: confirmId === svc.id ? qsTr("Confirm removal") : qsTr("Forget"),
+                run: () => {
+                    if (confirmId !== svc.id) { confirmId = svc.id; return }
+                    backend.removeCustomService(svc.id)
+                    win.railIndex = backend.services.length + 1
+                    confirmId = ""
+                    column = 0
+                }
+            })
+            else if (svc.enabled && !added)
+                actions.push({label: qsTr("Hide in hub"), run: () => { change(false); column = 1 }})
+            if (actions.length === 3) actions[2].minWidth = 136
+            return {label: svc.name, installed: added, badge: svc.badge, icon: svc.icon,
+                trailing: actions.length === 2 ? 144 : 0, actions: actions}
         }
         function cookie(label, spec) {
             const active = backend.cookieBrowser === spec
@@ -1227,7 +1248,7 @@ ApplicationWindow {
             list.push({label: qsTr("YouTube login"), actions: [
                 cookie(qsTr("Off"), ""), cookie("Chromium", "chromium+gnomekeyring"),
                 cookie("Chrome", "chrome+gnomekeyring"), cookie("Firefox", "firefox")]})
-            list.push({label: qsTr("Custom service"), actions: [{label: error ? qsTr("Retry") : qsTr("Add"), run: () => {
+            list.push({label: qsTr("Custom service"), actions: [{label: error ? qsTr("Retry") : qsTr("Add app"), run: () => {
                 if (error && customName) {
                     error = ""
                     addressInput.query = ""

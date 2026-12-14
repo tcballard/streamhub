@@ -1,7 +1,7 @@
 D := build/arm
 CXX := $(shell command -v ccache) aarch64-linux-gnu-g++
-QT := wayland-client Qt6QuickControls2 Qt6Quick Qt6OpenGL Qt6DBus Qt6Svg Qt6Network Qt6Qml mpv sqlite3 openssl libsecret-1
-WPE := wpe-webkit-2.0 wpe-platform-2.0 wpe-platform-wayland-2.0 wayland-client
+QT := wayland-client Qt6QuickControls2 Qt6Quick Qt6OpenGL Qt6DBus Qt6Svg Qt6Network Qt6Qml mpv sqlite3 openssl libsecret-1 glib-2.0
+WPE := wpe-webkit-2.0 wpe-platform-2.0 wpe-platform-wayland-2.0 wayland-client json-c
 FLAGS := -std=c++17 -O2 -MMD -MP -fPIC -Isrc -DOMARCHY_HAS_LIBSECRET=1 -DQT_NO_DEBUG
 LINK := -Wl,--allow-shlib-undefined -L$(PKG_CONFIG_SYSROOT_DIR)/usr/lib -Wl,-rpath-link,$(PKG_CONFIG_SYSROOT_DIR)/usr/lib
 OBJ := $(patsubst src/%.cpp,$(D)/%.o,$(wildcard src/*.cpp)) $(patsubst src/%.h,$(D)/moc_%.o,$(shell grep -l Q_OBJECT src/*.h)) $(D)/resources.o

@@ -41,6 +41,7 @@ Popup {
                 ["M", qsTr("Mute or unmute audio")],
                 ["F", qsTr("Toggle fullscreen")],
                 ["C", qsTr("Open Control Center")],
+                ["Ctrl+,", qsTr("Apps & accounts")],
                 ["F8", qsTr("Show or hide playback statistics")],
                 ["Esc", qsTr("Stop video or return home")],
                 ["?", qsTr("Show or hide the shortcuts")],

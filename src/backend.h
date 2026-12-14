@@ -1,6 +1,7 @@
 #pragma once
 
 #include "cookiereader.h"
+#include "providerapps.h"
 #include "mpvitem.h"
 #include <QPointer>
 #include "../wpe/session.h"
@@ -22,6 +23,8 @@ class Backend : public QObject {
     Q_PROPERTY(QVariantList history READ history NOTIFY historyChanged)
     Q_PROPERTY(QVariantList services READ services NOTIFY servicesChanged)
     Q_PROPERTY(QVariantList allServices READ allServices NOTIFY servicesChanged)
+    Q_PROPERTY(QStringList providerApps READ providerApps NOTIFY providerAppsChanged)
+    Q_PROPERTY(QString providerError READ providerError NOTIFY providerErrorChanged)
     Q_PROPERTY(QString activeCategory READ activeCategory NOTIFY activeCategoryChanged)
     Q_PROPERTY(QString cookieBrowser READ cookieBrowser WRITE setCookieBrowser NOTIFY cookieBrowserChanged)
     Q_PROPERTY(QString activeServiceId READ activeServiceId NOTIFY activeServiceChanged)
@@ -63,13 +66,18 @@ class Backend : public QObject {
     Q_PROPERTY(QString audioError READ audioError NOTIFY audioSinksChanged)
 
 public:
-    explicit Backend(QObject *parent = nullptr, const QString &historyPath = {}, QNetworkAccessManager *network = nullptr, bool youtube = false);
+    explicit Backend(QObject *parent = nullptr, const QString &historyPath = {}, QNetworkAccessManager *network = nullptr,
+                     bool youtube = false, bool manageOnly = false);
     ~Backend() override;
 
     QVariantList results() const { return m_results; }
     QVariantList history() const { return m_history; }
     QVariantList services() const { return m_services; }
     QVariantList allServices() const { return m_allServices; }
+    QStringList providerApps() const { return m_providerApps; }
+    QString providerError() const { return m_providerError; }
+    bool servicesWritable() const { return m_servicesWritable; }
+    bool importProvider(const QString &name, const QString &url, const QString &color, const QString &requestedId);
     QString activeCategory() const { return m_activeCategory; }
     QString cookieBrowser() const { return m_cookieBrowser; }
     QString activeServiceId() const { return m_activeServiceId; }
@@ -131,6 +139,8 @@ public:
     Q_INVOKABLE void closeWebService();
     void windowActivated() { m_wpe.parentActivated(); }
     Q_INVOKABLE void toggleService(const QString &id);
+    Q_INVOKABLE void refreshProviderApps();
+    Q_INVOKABLE bool setProviderApp(const QString &id, bool enabled);
     Q_INVOKABLE bool addCustomService(const QString &name, const QString &url, const QString &color = {});
     Q_INVOKABLE void removeCustomService(const QString &id);
     Q_INVOKABLE void playVideo(const QString &url, const QString &title,
@@ -168,6 +178,8 @@ signals:
     void resultsChanged();
     void historyChanged();
     void servicesChanged();
+    void providerAppsChanged();
+    void providerErrorChanged();
     void activeCategoryChanged();
     void cookieBrowserChanged();
     void activeServiceChanged();
@@ -230,12 +242,17 @@ private:
     void setResolvingStream(bool resolving);
     void fetchSponsorSegments(const QString &videoId);
     const YouTubeAuth &ensureYouTubeAuth();
-    void launchWebApp(const QString &id, const QString &url);
+    void launchWebApp(const QString &id, const QString &url, bool dedicated = false);
     bool detectSiriRemote() const;
     void loadHistory();
     void saveHistory();
     void loadServices();
-    bool saveServices() const;
+    bool saveCustomService(const QString &name, const QString &url, const QString &color, const QString &requestedId, bool importing);
+    QString servicesSource() const;
+    bool saveServices();
+    bool saveServicesLocked();
+    bool saveServiceApp(const QVariantMap &service, bool enabled);
+    void setProviderError(const QString &message);
     void loadFeedCache();
     void rememberFeed(const QString &category, const QVariantList &items);
     void saveFeedCache();
@@ -263,6 +280,13 @@ private:
     QByteArray m_historySnapshot;
     quint64 m_historyInode = 0;
     QString m_servicesPath;
+    QString m_legacyServices;
+    QVariantList m_defaultServices;
+    QByteArray m_servicesSnapshot;
+    bool m_servicesWritable = false;
+    ProviderApps m_launchers;
+    QStringList m_providerApps;
+    QString m_providerError;
     QString m_feedCachePath;
     bool m_searchRetryable = false;
     QString m_searchError;

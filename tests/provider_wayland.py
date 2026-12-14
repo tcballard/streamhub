@@ -610,6 +610,11 @@ context.objects = [
         return
     native = args.build / "streamhub-youtube"
     hub = args.build / "streamhub"
+    icon = Path(env["XDG_DATA_HOME"]) / "icons/hicolor/scalable/apps/streamhub.svg"
+    if args.hub_first:
+        icon.parent.mkdir(parents=True, exist_ok=True)
+        icon.write_bytes(b'<svg xmlns="http://www.w3.org/2000/svg"><title>Custom</title></svg>')
+        before_icon = (icon.stat().st_mtime_ns, icon.read_bytes())
     first = HUB if args.hub_first else APP
     start = time.monotonic()
     owner = spawn(
@@ -624,6 +629,7 @@ context.objects = [
         print("Qt opened", args.render_node)
     print(args.form, "first map and identity", round((time.monotonic() - start) * 1000), "ms", flush=True)
     if args.hub_first:
+        assert before_icon == (icon.stat().st_mtime_ns, icon.read_bytes()), "Hub startup changed a desktop icon"
         assert spawn(native).wait(8) == 0
         verify(APP)
     if not args.hub_first:

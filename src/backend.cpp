@@ -2,8 +2,10 @@
 #include "deviceprofile.h"
 #include "tvprofile.h"
 #include "innertube.h"
+#include "../wpe/custom_site.h"
 
 #include <QColor>
+#include <QCryptographicHash>
 #include <QCoreApplication>
 #include <QDesktopServices>
 #include <QDir>
@@ -17,6 +19,7 @@
 #include <QProcess>
 #include <QRegularExpression>
 #include <QSaveFile>
+#include <QSet>
 #include <QStandardPaths>
 #include <QSysInfo>
 #include <QTimer>
@@ -79,7 +82,7 @@ bool cacheableRow(const QVariantMap &row) {
 // A missing history can be created. An existing but unreadable, empty or
 // oversized history may contain recoverable data, so leave it untouched.
 constexpr qint64 historyLimit = MiB / 4;
-bool historySnapshot(const QString &path, QByteArray &bytes, quint64 &inode) {
+bool historySnapshot(const QString &path, QByteArray &bytes, quint64 &inode, qint64 limit = historyLimit) {
     bytes.clear();
     inode = 0;
     const int fd = ::open(QFile::encodeName(path).constData(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
@@ -92,7 +95,7 @@ bool historySnapshot(const QString &path, QByteArray &bytes, quint64 &inode) {
     struct stat info{};
     if (::fstat(fd, &info) != 0 || !S_ISREG(info.st_mode)
         || !(info.st_mode & (S_IRUSR | S_IRGRP | S_IROTH))
-        || info.st_size <= 0 || info.st_size > historyLimit)
+        || info.st_size <= 0 || info.st_size > limit)
         return false;
     inode = info.st_ino;
     bytes = file.read(info.st_size + 1);
@@ -199,9 +202,9 @@ QString Backend::classifyFormFactor(const QString &deviceModel, int chassisType,
     return QStringLiteral("desktop");
 }
 
-Backend::Backend(QObject *parent, const QString &historyPath, QNetworkAccessManager *network, bool youtube)
+Backend::Backend(QObject *parent, const QString &historyPath, QNetworkAccessManager *network, bool youtube, bool manageOnly)
     : QObject(parent),
-      m_nam(network ? network : new QNetworkAccessManager(this)),
+      m_nam(network ? network : (manageOnly ? nullptr : new QNetworkAccessManager(this))),
       m_historyPath(historyPath.isEmpty()
                         ? QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation)
                               + "/stream/history.json"
@@ -210,19 +213,18 @@ Backend::Backend(QObject *parent, const QString &historyPath, QNetworkAccessMana
                          ? QStandardPaths::writableLocation(QStandardPaths::GenericConfigLocation)
                                + "/stream/services.json"
                          : QFileInfo(historyPath).dir().filePath("services.json")),
+      m_launchers(historyPath),
       m_feedCachePath(historyPath.isEmpty()
                           ? QStandardPaths::writableLocation(QStandardPaths::CacheLocation)
                                 + "/feeds.json"
                           : QFileInfo(historyPath).dir().filePath("feeds.json")) {
     m_youtubeMode = youtube;
-    // One-time seamless migration from legacy omarchy-streaming config/data paths.
-    if (historyPath.isEmpty() && !m_benchmark) {
-        const QString legacyCfg = QStandardPaths::writableLocation(QStandardPaths::GenericConfigLocation)
-                                  + "/omarchy-streaming/services.json";
-        if (!QFileInfo::exists(m_servicesPath) && QFileInfo::exists(legacyCfg)) {
-            QDir().mkpath(QFileInfo(m_servicesPath).absolutePath());
-            QFile::copy(legacyCfg, m_servicesPath);
-        }
+    // Adopt legacy preferences on the first successful save. Listing apps
+    // remains read-only and a failed migration never shadows the old file.
+    if (historyPath.isEmpty() && !m_benchmark)
+        m_legacyServices = QStandardPaths::writableLocation(QStandardPaths::GenericConfigLocation)
+                           + "/omarchy-streaming/services.json";
+    if (historyPath.isEmpty() && !m_benchmark && !manageOnly) {
         const QString legacyHist = QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation)
                                    + "/omarchy-streaming/history.json";
         if (!QFileInfo::exists(m_historyPath) && QFileInfo::exists(legacyHist)) {
@@ -237,7 +239,7 @@ Backend::Backend(QObject *parent, const QString &historyPath, QNetworkAccessMana
     const QString arch = QSysInfo::currentCpuArchitecture();
     const bool lowRamArm = device::smallArm();
 
-    m_siriRemoteConnected = detectSiriRemote();
+    m_siriRemoteConnected = !manageOnly && detectSiriRemote();
     m_deviceModel = readTrimmedTextFile(QStringLiteral("/proc/device-tree/model"));
     if (m_deviceModel.isEmpty())
         m_deviceModel = readTrimmedTextFile(QStringLiteral("/sys/class/dmi/id/product_name"));
@@ -287,6 +289,7 @@ Backend::Backend(QObject *parent, const QString &historyPath, QNetworkAccessMana
     addService("plex", "Plex", "", "Px", "#E5A00D", "https://app.plex.tv", false, false);
     addService("jellyfin", "Jellyfin", "", "JF", "#00A4DC", "http://localhost:8096", false, false);
 
+    m_defaultServices = m_allServices;
     if (!m_benchmark) loadServices();
     connect(this, &Backend::playingChanged, this, [this] {
         if (m_playing) m_wpe.close();
@@ -295,6 +298,7 @@ Backend::Backend(QObject *parent, const QString &historyPath, QNetworkAccessMana
     // browser doesn't imply a signed-in account or a request for keyring I/O.
     rebuildEnabledServices();
 
+    if (manageOnly) return;
     m_statusMessage = tr("Press / to search YouTube or pick an app below");
     if (!m_benchmark) loadHistory();
     if (m_historyWritable && historyPath.isEmpty() && qEnvironmentVariable("OMARCHY_FORM_FACTOR") == "tv"
@@ -1581,7 +1585,7 @@ void Backend::clearResults() {
     setStatus(tr("Press / to search YouTube or pick an app below"));
 }
 
-void Backend::launchWebApp(const QString &id, const QString &url) {
+void Backend::launchWebApp(const QString &id, const QString &url, bool dedicated) {
     // 1. Prefer lightweight native Wayland WPE WebKit (~180 MB RAM, zero browser chrome,
     //    ideal for 2 GB aarch64 devices like Apple TV HD / iPad mini 4).
     QString wpe = QCoreApplication::applicationDirPath() + "/streamhub-wpe";
@@ -1604,10 +1608,11 @@ void Backend::launchWebApp(const QString &id, const QString &url) {
         QStringList args;
         if (m_tvMode || QSysInfo::currentCpuArchitecture() == "arm64")
             args << "--fullscreen";
-        if (!name.isEmpty()) args << "--title" << QString("StreamHub — %1").arg(name);
+        if (dedicated) args << "--provider" << id;
+        else if (!name.isEmpty()) args << "--title" << QString("StreamHub — %1").arg(name);
         emit webNotice(name.isEmpty() ? tr("Opening web player…") : tr("Opening %1…").arg(name));
         m_externalServiceId = id;
-        m_wpe.open(wpe, args, target.toEncoded(), [this](bool failed) {
+        m_wpe.open(wpe, args, dedicated ? QByteArray{} : target.toEncoded(), [this](bool failed) {
             m_externalServiceId.clear();
             emit webNotice(failed ? tr("The web player stopped. Select the service to retry.") : QString());
         });
@@ -1675,14 +1680,95 @@ void Backend::launchWebApp(const QString &id, const QString &url) {
     emit webNotice(tr("No browser is installed"));
 }
 
+QString Backend::servicesSource() const {
+    const QFileInfo current(m_servicesPath);
+    if (!m_legacyServices.isEmpty() && !current.exists() && !current.isSymLink()
+        && QFileInfo::exists(m_legacyServices)) return m_legacyServices;
+    return m_servicesPath;
+}
+
+namespace {
+bool profileShape(const QJsonObject &root) {
+    if ((root.contains("custom") && !root.value("custom").isArray())
+        || (root.contains("enabled") && !root.value("enabled").isObject())
+        || (root.contains("sponsorblock") && !root.value("sponsorblock").isBool())
+        || (root.contains("youtube_cookies") && !root.value("youtube_cookies").isString())) return false;
+    for (const auto &state : root.value("enabled").toObject())
+        if (!state.isBool()) return false;
+    QSet<QString> seen;
+    for (const auto &value : root.value("custom").toArray()) {
+        const auto service = value.toObject();
+        const auto id = service.value("id").toString();
+        if (!id.startsWith("custom-") || !ProviderApps::validId(id) || seen.contains(id)
+            || !ProviderApps::validName(service.value("name").toString())
+            || !web::custom::validUrl(service.value("url").toString().toStdString())
+            || (service.contains("enabled") && !service.value("enabled").isBool())
+            || (service.contains("badge") && !service.value("badge").isString())
+            || (service.contains("icon") && (!service.value("icon").isString() || !service.value("icon").toString().isEmpty()))
+            || (service.contains("color") && !QColor(service.value("color").toString()).isValid())
+            || (service.contains("native") && !service.value("native").isBool())
+            || (service.contains("custom") && !service.value("custom").isBool())) return false;
+        seen.insert(id);
+    }
+    return true;
+}
+
+// Refuse ambiguous JSON (Qt would otherwise discard duplicate members)
+// and documents deeper than the standalone reader can handle.
+qsizetype profileKeys(const QJsonValue &value, int depth = 0) {
+    if (depth >= 24) return -1;
+    qsizetype count = 0;
+    const auto sum = [&](const auto &children) -> qsizetype {
+        for (const auto &child : children) {
+            const auto keys = profileKeys(child, depth + 1);
+            if (keys < 0) return -1;
+            count += keys;
+        }
+        return count;
+    };
+    if (value.isArray()) return sum(value.toArray());
+    if (value.isObject()) {
+        const auto object = value.toObject();
+        count = object.size();
+        return sum(object);
+    }
+    return count;
+}
+}
+
 void Backend::loadServices() {
-    QFile f(m_servicesPath);
-    if (!f.open(QIODevice::ReadOnly))
+    QByteArray data;
+    quint64 inode;
+    const bool wasWritable = m_servicesWritable;
+    m_servicesWritable = false;
+    const auto source = servicesSource();
+    if (!m_launchers.safeProfile(source) || !historySnapshot(source, data, inode, MiB)) return;
+    const auto digest = inode ? QCryptographicHash::hash(data, QCryptographicHash::Sha256) : QByteArray{};
+    if (wasWritable && digest == m_servicesSnapshot) {
+        m_servicesWritable = true;
         return;
-    const QJsonDocument doc = QJsonDocument::fromJson(f.readAll());
-    if (!doc.isObject())
+    }
+    if (!inode) {
+        m_allServices = m_defaultServices;
+        m_cookieBrowser.clear();
+        m_cookieBrowserExplicit = false;
+        m_sponsorBlockEnabled = false;
+        m_servicesSnapshot.clear();
+        m_servicesWritable = true;
+        return;
+    }
+    const QJsonDocument doc = QJsonDocument::fromJson(data);
+    if (!doc.isObject() || data.contains("\\u0000")
+        || profileKeys(doc.object()) != qsizetype(web::custom::members(data.toStdString())))
         return;
     const QJsonObject root = doc.object();
+    if (!profileShape(root)) return;
+    m_allServices = m_defaultServices;
+    m_cookieBrowser.clear();
+    m_cookieBrowserExplicit = false;
+    m_sponsorBlockEnabled = false;
+    m_servicesSnapshot = digest;
+    m_servicesWritable = true;
     if (root.contains("youtube_cookies")) {
         m_cookieBrowser = root.value("youtube_cookies").toString();
         m_cookieBrowserExplicit = true;
@@ -1699,11 +1785,7 @@ void Backend::loadServices() {
         }
     }
     for (const QJsonValue &v : root.value("custom").toArray()) {
-        if (!v.isObject())
-            continue;
         QVariantMap svc = v.toObject().toVariantMap();
-        if (svc.value("id").toString().isEmpty() || svc.value("url").toString().isEmpty())
-            continue;
         svc.insert("custom", true);
         svc.insert("native", false);
         if (!svc.contains("enabled"))
@@ -1712,14 +1794,27 @@ void Backend::loadServices() {
     }
 }
 
-bool Backend::saveServices() const {
-    if (m_servicesPath.isEmpty() || !QDir().mkpath(QFileInfo(m_servicesPath).absolutePath()))
+bool Backend::saveServices() {
+    using Result = ProviderApps::Result;
+    return m_launchers.withLock([this] {
+        return saveServicesLocked() ? Result::Ok : Result::ProfileFailed;
+    }) == Result::Ok;
+}
+
+bool Backend::saveServicesLocked() {
+    if (!m_servicesWritable || m_servicesPath.isEmpty() || !m_launchers.safeProfile(m_servicesPath)
+        || !QDir().mkpath(QFileInfo(m_servicesPath).absolutePath()) || !m_launchers.safeProfile(m_servicesPath))
+        return false;
+    // Never overwrite another instance's preference change or an edited file.
+    QByteArray previous;
+    quint64 inode;
+    const QString source = servicesSource();
+    if (!m_launchers.safeProfile(source) || !historySnapshot(source, previous, inode, MiB)
+        || (inode ? QCryptographicHash::hash(previous, QCryptographicHash::Sha256) : QByteArray{}) != m_servicesSnapshot)
         return false;
     QJsonObject root;
-    if (QFileInfo::exists(m_servicesPath)) {
-        QFile previous(m_servicesPath);
-        if (!previous.open(QIODevice::ReadOnly)) return false;
-        const auto saved = QJsonDocument::fromJson(previous.readAll());
+    if (inode) {
+        const auto saved = QJsonDocument::fromJson(previous);
         // Leave a damaged profile intact for recovery and retain unknown
         // keys from other versions of the app.
         if (!saved.isObject()) return false;
@@ -1741,10 +1836,21 @@ bool Backend::saveServices() const {
         root.insert("youtube_cookies", m_cookieBrowser);
     root.insert("sponsorblock", m_sponsorBlockEnabled);
     const auto json = QJsonDocument(root).toJson(QJsonDocument::Indented);
+    if (json.size() > MiB) return false;
+    if (source == m_servicesPath && json == previous && QFileInfo(m_servicesPath).permissions() ==
+        (QFile::ReadOwner | QFile::ReadUser | QFile::WriteOwner | QFile::WriteUser)) return true;
     QSaveFile f(m_servicesPath);
-    return f.open(QIODevice::WriteOnly)
+    f.setDirectWriteFallback(false);
+    QByteArray check;
+    quint64 checkedInode;
+    const bool saved = f.open(QIODevice::WriteOnly)
         && f.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner)
-        && f.write(json) == json.size() && f.commit();
+        && f.write(json) == json.size() && source == servicesSource()
+        && m_launchers.safeProfile(m_servicesPath) && m_launchers.safeProfile(source)
+        && historySnapshot(source, check, checkedInode, MiB) && check == previous && checkedInode == inode
+        && f.commit();
+    if (saved) m_servicesSnapshot = QCryptographicHash::hash(json, QCryptographicHash::Sha256);
+    return saved;
 }
 
 void Backend::rebuildEnabledServices() {
@@ -1757,33 +1863,103 @@ void Backend::rebuildEnabledServices() {
     emit servicesChanged();
 }
 
+void Backend::setProviderError(const QString &message) {
+    if (m_providerError == message) return;
+    m_providerError = message;
+    emit providerErrorChanged();
+}
+
+void Backend::refreshProviderApps() {
+    setProviderError({});
+    // Pick up external CLI changes at the point of use, without a watcher
+    // or a background service. A stale dialog still fails safely on save.
+    if (!m_benchmark) {
+        const auto old = m_servicesSnapshot;
+        const auto cookies = m_cookieBrowser;
+        const bool sponsor = m_sponsorBlockEnabled;
+        loadServices();
+        if (old != m_servicesSnapshot) {
+            rebuildEnabledServices();
+            if (cookies != m_cookieBrowser) {
+                m_authLoaded = false;
+                m_youtubeAuth = {};
+                emit cookieBrowserChanged();
+            }
+            if (sponsor != m_sponsorBlockEnabled) emit sponsorBlockChanged();
+        }
+    }
+    if (!m_servicesWritable) setProviderError(tr("Could not read your services. Your settings are unchanged."));
+    const auto visible = m_launchers.visible(m_allServices);
+    if (m_providerApps == visible) return;
+    m_providerApps = visible;
+    emit providerAppsChanged();
+}
+
+bool Backend::saveServiceApp(const QVariantMap &service, bool enabled) {
+    const auto result = m_launchers.publish(service, enabled, [this] { return saveServicesLocked(); });
+    using Result = ProviderApps::Result;
+    QString message;
+    switch (result) {
+    case Result::Ok: refreshProviderApps(); return true;
+    case Result::Unknown: message = tr("Invalid provider name or ID."); break;
+    case Result::Conflict: message = tr("An existing shortcut or icon has been edited. Kept it unchanged."); break;
+    case Result::MissingPlayer: message = tr("Install the matching StreamHub launcher and player first."); break;
+    case Result::WriteFailed: message = tr("Could not update the app launcher."); break;
+    case Result::ProfileFailed: message = tr("Could not save your services."); break;
+    case Result::Recovery: message = tr("Check the launcher files before trying again."); break;
+    }
+    setProviderError(message);
+    emit webNotice(message);
+    return false;
+}
+
 void Backend::toggleService(const QString &id) {
-    if (id == "youtube")
-        return;
+    for (const QVariant &item : m_allServices) {
+        const auto service = item.toMap();
+        if (service.value("id").toString() == id) {
+            setProviderApp(id, id == "youtube" ? !m_providerApps.contains(id) : !service.value("enabled").toBool());
+            return;
+        }
+    }
+}
+
+bool Backend::setProviderApp(const QString &id, bool enabled) {
+    setProviderError({});
     for (int i = 0; i < m_allServices.size(); ++i) {
         QVariantMap svc = m_allServices[i].toMap();
         if (svc.value("id").toString() != id)
             continue;
-        const bool next = !svc.value("enabled").toBool();
-        svc.insert("enabled", next);
+        const QVariantMap before = svc;
+        // YouTube remains the home view even without a separate app icon.
+        svc.insert("enabled", id == "youtube" || enabled);
         m_allServices[i] = svc;
-        if (!saveServices()) {
-            svc.insert("enabled", !next);
-            m_allServices[i] = svc;
-            emit webNotice(tr("Could not save your services."));
-            return;
+        if (!saveServiceApp(svc, enabled)) {
+            m_allServices[i] = before;
+            return false;
         }
-        if (!next && (m_activeServiceId == id || m_externalServiceId == id))
+        if (!enabled && id != "youtube" && (m_activeServiceId == id || m_externalServiceId == id))
             closeWebService();
         rebuildEnabledServices();
-        return;
+        return true;
     }
+    setProviderError(tr("Unknown provider."));
+    return false;
 }
 
 bool Backend::addCustomService(const QString &name, const QString &url, const QString &color) {
+    return saveCustomService(name, url, color, {}, false);
+}
+
+bool Backend::importProvider(const QString &name, const QString &url, const QString &color, const QString &requestedId) {
+    return saveCustomService(name, url, color, requestedId, true);
+}
+
+bool Backend::saveCustomService(const QString &name, const QString &url, const QString &color,
+                                const QString &requestedId, bool importing) {
+    setProviderError({});
     const QString cleanName = name.trimmed();
     QString cleanUrl = url.trimmed();
-    if (cleanName.isEmpty() || cleanUrl.isEmpty())
+    if (!ProviderApps::validName(cleanName) || cleanUrl.isEmpty())
         return false;
     if (!cleanUrl.startsWith("http://", Qt::CaseInsensitive)
         && !cleanUrl.startsWith("https://", Qt::CaseInsensitive)) {
@@ -1792,31 +1968,37 @@ bool Backend::addCustomService(const QString &name, const QString &url, const QS
         if (otherScheme.match(cleanUrl).hasMatch()) return false;
         cleanUrl.prepend("https://");
     }
+    // QUrl silently drops a trailing empty port while normalising a URL.
+    static const QRegularExpression missingPort("^https?://[^/?#]*:(?:[/#?]|$)", QRegularExpression::CaseInsensitiveOption);
+    if (missingPort.match(cleanUrl).hasMatch()) return false;
     const QUrl target(cleanUrl, QUrl::StrictMode);
     if (!target.isValid() || target.host().isEmpty() || target.authority().contains('@')
         || target.port() == 0 || target.toEncoded().size() > 8190)
         return false;
-    // Never persist userinfo or common API and OAuth credentials in a
-    // bookmark. Authentication belongs to the provider's browser session.
-    static const QRegularExpression secret(
-        "^(password|passwd|token|access_token|refresh_token|id_token|auth|authorization|"
-        "api[-_]?key|x-plex-token|client_secret|signature|sig)$", QRegularExpression::CaseInsensitiveOption);
-    // Single-page apps also put a query inside a fragment route. In
-    // "#/web?token=..." the first key would otherwise be "/web?token".
-    const QString fragment = target.fragment(QUrl::FullyEncoded);
-    const auto separator = fragment.indexOf('?');
-    const auto route = separator < 0 ? QString() : fragment.mid(separator + 1);
-    for (const auto &part : {QUrlQuery(target), QUrlQuery(fragment), QUrlQuery(route)}) {
-        for (const auto &entry : part.queryItems(QUrl::FullyDecoded))
-            if (secret.match(entry.first).hasMatch()) return false;
-    }
     cleanUrl = target.toString(QUrl::FullyEncoded);
+    if (!web::custom::validUrl(cleanUrl.toStdString())) return false;
+    const QString tint = color.trimmed().isEmpty() ? QStringLiteral("#7aa2f7") : color.trimmed();
+    if (!QColor(tint).isValid()) return false;
 
     QString id = cleanName.toLower();
     id.remove(QRegularExpression("[^a-z0-9]+"));
+    id.truncate(32);
     if (id.isEmpty())
         id = "custom";
-    QString uniqueId = "custom-" + id;
+    QString uniqueId = requestedId.isEmpty() ? "custom-" + id : requestedId;
+    if (!uniqueId.startsWith("custom-") || !ProviderApps::validId(uniqueId)) return false;
+    if (importing) {
+        for (const auto &item : std::as_const(m_allServices)) {
+            const auto previous = item.toMap();
+            if (previous.value("id").toString() != uniqueId) continue;
+            if (previous.value("name") != cleanName || previous.value("url") != cleanUrl
+                || QColor(previous.value("color").toString()) != QColor(tint)) {
+                setProviderError(tr("This app ID is already in use."));
+                return false;
+            }
+            return setProviderApp(uniqueId, true);
+        }
+    }
     int suffix = 2;
     auto exists = [&](const QString &cand) {
         for (const QVariant &v : m_allServices)
@@ -1831,16 +2013,15 @@ bool Backend::addCustomService(const QString &name, const QString &url, const QS
     svc.insert("id", uniqueId);
     svc.insert("name", cleanName);
     svc.insert("icon", QString());
-    svc.insert("badge", cleanName.left(2).toUpper());
-    svc.insert("color", color.trimmed().isEmpty() ? QStringLiteral("#7aa2f7") : color.trimmed());
+    svc.insert("badge", ProviderApps::badge(cleanName));
+    svc.insert("color", tint);
     svc.insert("url", cleanUrl);
     svc.insert("native", false);
     svc.insert("enabled", true);
     svc.insert("custom", true);
     m_allServices.append(svc);
-    if (!saveServices()) {
+    if (!saveServiceApp(svc, true)) {
         m_allServices.removeLast();
-        emit webNotice(tr("Could not save your services."));
         return false;
     }
     rebuildEnabledServices();
@@ -1848,13 +2029,13 @@ bool Backend::addCustomService(const QString &name, const QString &url, const QS
 }
 
 void Backend::removeCustomService(const QString &id) {
+    setProviderError({});
     for (int i = 0; i < m_allServices.size(); ++i) {
         const QVariantMap svc = m_allServices[i].toMap();
         if (svc.value("id").toString() == id && svc.value("custom").toBool()) {
             m_allServices.removeAt(i);
-            if (!saveServices()) {
+            if (!saveServiceApp(svc, false)) {
                 m_allServices.insert(i, svc);
-                emit webNotice(tr("Could not save your services."));
                 return;
             }
             if (m_activeServiceId == id || m_externalServiceId == id)
@@ -1876,7 +2057,16 @@ void Backend::openService(const QString &id) {
             continue;
         const QString name = svc.value("name").toString();
         const QString url = svc.value("url").toString();
-        if (m_webEngineAvailable) {
+        // A published service has one web profile and window identity whether
+        // launched from the Hub or from its icon. Check just this entry on
+        // selection. Hub-only services keep their previous browser sessions.
+        const bool dedicated = svc.value("enabled").toBool() && !m_benchmark
+            && QFileInfo(QCoreApplication::applicationDirPath() + "/streamhub-wpe").isExecutable()
+            && m_launchers.visible({svc}).contains(id);
+        if (dedicated) {
+            if (!m_activeWebUrl.isEmpty()) closeWebService();
+            launchWebApp(id, url, true);
+        } else if (m_webEngineAvailable) {
             if (m_playing)
                 stopPlayback();
             m_activeServiceId = id;

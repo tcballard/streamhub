@@ -37,6 +37,22 @@ arm build/arm/streamhub-wpe --list-providers >"$tmp/providers"
 grep -Fqx $'iplayer\torg.omarchy.streamhub-iplayer\tBBC iPlayer' "$tmp/providers"
 [[ $(wc -l <"$tmp/providers") == 11 ]]
 arm build/arm/streamhub-youtube --help | grep -Fq -- '--youtube'
+# No GUI, network access or existing profile is needed for launcher management.
+(
+    export XDG_CONFIG_HOME="$tmp/manager/config" XDG_DATA_HOME="$tmp/manager/data" XDG_DATA_DIRS="$tmp/manager/system"
+    printf '%s\n' '{"name":"Library","id":"custom-library","url":"https://media.invalid/library"}' > "$tmp/app.json"
+    arm build/arm/streamhub apps enable twitch >"$tmp/added"
+    arm build/arm/streamhub apps import "$tmp/app.json" --json >"$tmp/imported"
+    grep -Fq '"id":"custom-library"' "$tmp/imported"
+    if grep -Fq 'media.invalid' "$tmp/imported"; then exit 1; fi
+    apps="$XDG_DATA_HOME/applications"
+    grep -Fqx 'Exec=streamhub-open --provider custom-library' "$apps/org.omarchy.streamhub-custom-library.desktop"
+    arm build/arm/streamhub apps disable custom-library >"$tmp/hidden"
+    test ! -e "$apps/org.omarchy.streamhub-custom-library.desktop"
+    test -f "$apps/org.omarchy.streamhub-twitch.desktop"
+    test "$(stat -c %a "$XDG_CONFIG_HOME/stream/services.json")" = 600
+    echo 'PASS ARM provider manager'
+)
 arm -E LD_TRACE_LOADED_OBJECTS=1 build/arm/streamhub-open >"$tmp/launcher-deps"
 grep -q 'libgio-2.0' "$tmp/launcher-deps"
 if grep -Ei 'not found|libQt6|libmpv|libWPE|libwebkit' "$tmp/launcher-deps"; then

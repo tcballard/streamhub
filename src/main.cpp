@@ -1,4 +1,5 @@
 #include "deviceprofile.h"
+#include "providercli.h"
 // StreamHub and the direct native YouTube entry share one playback owner.
 
 #include <QDBusConnection>
@@ -93,19 +94,13 @@ QByteArray renderThemedIconSvg(const Theme &theme) {
     return svg.toUtf8();
 }
 
-void syncThemedIcon(QGuiApplication &app, const Theme &theme) {
+void setThemedWindowIcon(QGuiApplication &app, const Theme &theme) {
     const QByteArray svg = renderThemedIconSvg(theme);
     if (svg.isEmpty())
         return;
 
-    const QString iconPath = QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation)
-                             + "/icons/hicolor/scalable/apps/streamhub.svg";
-    if (QDir().mkpath(QFileInfo(iconPath).absolutePath())) {
-        QFile out(iconPath);
-        if (out.open(QIODevice::WriteOnly | QIODevice::Truncate))
-            out.write(svg);
-    }
-
+    // Only tint the window. The desktop icon belongs to the installer or
+    // to the user's icon theme, and may have been customized independently.
     QSvgRenderer renderer(svg);
     if (renderer.isValid()) {
         QPixmap pm(128, 128);
@@ -135,6 +130,11 @@ public:
 } // namespace
 
 int main(int argc, char *argv[]) {
+    if (argc > 1 && !std::strcmp(argv[1], "apps")) {
+        QCoreApplication app(argc, argv);
+        app.setApplicationName("streamhub");
+        return runProviderCli(app.arguments().mid(2));
+    }
     // In the small ARM package the app launchers share the same executable.
     // Decide before creating a GUI, profile or browser runtime.
 #ifdef STREAMHUB_YOUTUBE
@@ -145,7 +145,8 @@ int main(int argc, char *argv[]) {
     for (int i = 1; i < argc; ++i) {
         if (!std::strcmp(argv[i], "--youtube")) youtube = true;
         if (!std::strcmp(argv[i], "--help") || !std::strcmp(argv[i], "-h")) {
-            std::puts("StreamHub [--youtube] [--tv] [--fullscreen] [--resume-latest] [--stats]");
+            std::puts("StreamHub [--youtube] [--tv] [--fullscreen] [--resume-latest] [--stats]\n"
+                      "streamhub apps --help   Manage provider launchers");
             return 0;
         }
     }
@@ -235,9 +236,9 @@ int main(int argc, char *argv[]) {
         backend.setTvMode(true);
     }
     if (!offline && !benchmark) {
-        if (!youtube) syncThemedIcon(app, theme);
+        if (!youtube) setThemedWindowIcon(app, theme);
         QObject::connect(&theme, &Theme::changed, &app, [&app, &theme, &backend] {
-            if (!backend.youtubeMode()) syncThemedIcon(app, theme);
+            if (!backend.youtubeMode()) setThemedWindowIcon(app, theme);
         });
 
         mediaControl = new MediaControl(&backend, &app);
@@ -290,10 +291,12 @@ int main(int argc, char *argv[]) {
         return 1;
 
     auto *playbackWindow = qobject_cast<QQuickWindow *>(engine.rootObjects().constFirst());
-    if (!offline && playbackWindow) {
+    if (playbackWindow) {
         QObject::connect(playbackWindow, &QWindow::activeChanged, &backend, [playbackWindow, &backend] {
             if (playbackWindow->isActive()) backend.windowActivated();
         });
+    }
+    if (!offline && playbackWindow) {
         auto *activity = new PlaybackActivity(playbackWindow, &backend);
         if (mediaControl)
             QObject::connect(activity, &PlaybackActivity::activeChanged, mediaControl, &MediaControl::updateInhibit);

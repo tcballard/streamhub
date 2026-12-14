@@ -9,6 +9,7 @@
 #include "../wpe/session.h"
 #include "backend.h"
 #include <QJSEngine>
+#include <QSaveFile>
 #include <QTemporaryDir>
 #include <QtTest>
 #include <csignal>
@@ -45,16 +46,28 @@ int browserStub(const QStringList &args) {
     // This executable also stands in for streamhub-wpe in the isolated
     // backend integration test. It never enters WebKit or opens a URL.
     const bool custom = args.mid(1) == QStringList{"--fullscreen", "--url-stdin"};
-    if (!custom && args.mid(1) != QStringList{"--fullscreen", "--title", "StreamHub — YouTube", "--url-stdin"})
+    const bool dedicated = args.mid(1) == QStringList{"--fullscreen", "--provider", "custom-example", "--activate-stdin"};
+    if (!custom && !dedicated && args.mid(1) != QStringList{"--fullscreen", "--title", "StreamHub — YouTube", "--url-stdin"})
         return 20;
     QFile input, ledger("browser-pids");
-    if (!input.open(stdin, QIODevice::ReadOnly) || input.readLine() !=
-        (custom ? "https://test.invalid/fixture\n" : "https://www.youtube.com\n"))
+    if (!input.open(stdin, QIODevice::ReadOnly) || (!dedicated && input.readLine() !=
+        (custom ? "https://test.invalid/fixture\n" : "https://www.youtube.com\n")))
         return 21;
     if (!ledger.open(QIODevice::Append)) return 22;
+    if (dedicated && !QFile("dedicated").open(QIODevice::WriteOnly)) return 23;
     ledger.write(QByteArray::number(QCoreApplication::applicationPid()) + "\n");
     ledger.close();
     if (readFile("browser-pids").count('\n') == 2) return 1;
+    if (dedicated) {
+        QFile activations("activations");
+        if (!activations.open(QIODevice::Append)) return 24;
+        char byte;
+        while (::read(STDIN_FILENO, &byte, 1) == 1) {
+            activations.putChar(byte);
+            activations.flush();
+        }
+        return 0;
+    }
     QThread::sleep(15);
     return 0;
 }
@@ -225,12 +238,23 @@ private slots:
         backend.closeWebService();
         QTRY_VERIFY(!QFileInfo::exists(lastPid()));
         QTRY_VERIFY(notices.last().first().toString().isEmpty());
+        QVERIFY(backend.addCustomService("Example", "https://test.invalid/fixture"));
+        backend.openService("custom-example");
+        QTRY_COMPARE(launched(), 5);
+        QVERIFY(QFileInfo::exists("dedicated"));
+        const auto page = lastPid();
+        backend.windowActivated();
+        backend.openService("custom-example");
+        backend.openService("custom-example");
+        QTRY_COMPARE(readFile("activations"), "A");
+        backend.windowActivated();
+        backend.openService("custom-example");
+        QTRY_COMPARE(readFile("activations"), "AA");
+        QCOMPARE(launched(), 5);
+        QCOMPARE(lastPid(), page);
+        backend.toggleService("custom-example");
+        QTRY_VERIFY(!QFileInfo::exists(lastPid()));
         if (!backend.webEngineAvailable()) {
-            QVERIFY(backend.addCustomService("Example", "https://test.invalid/fixture"));
-            backend.openService("custom-example");
-            QTRY_COMPARE(launched(), 5);
-            backend.toggleService("custom-example");
-            QTRY_VERIFY(!QFileInfo::exists(lastPid()));
             backend.openService("custom-example");
             QTRY_COMPARE(launched(), 6);
             backend.removeCustomService("custom-example");
@@ -446,6 +470,166 @@ private slots:
             QVERIFY(!stop);
             QVERIFY(QDir(QString::fromUtf8(path)).isEmpty());
         }
+    }
+
+    void customIds() {
+        for (const auto *id : {"custom-a", "custom-123", "custom-movie-server", "custom-movieserver-2"})
+            QVERIFY(web::customId(id));
+        QVERIFY(web::customId("custom-" + std::string(41, 'a')));
+        QVERIFY(!web::customId("custom-" + std::string(42, 'a')));
+        for (const auto *id : {"", "custom", "custom-", "custom-0-", "custom--a", "custom-a--b", "custom-Hi",
+                               "custom-foo.bar", "custom-../release", "custom-name\n", "custom-a_b", "custom-ñ",
+                               "youtube", "iplayer", "--custom-a"})
+            QVERIFY(!web::customId(id));
+        QVERIFY(!web::customId(std::string_view("custom-a\0b", 10)));
+        const web::Site entry{"custom-movie-server", "https://fixture.invalid", "Fixture"};
+        QCOMPARE(entry.appId(), std::string("org.omarchy.streamhub-custom-movie-server"));
+        QVERIFY(g_application_id_is_valid(entry.appId().c_str()));
+        QVERIFY(!web::provider(entry.id) && !web::probeUrl(entry.id));
+    }
+
+    void launcherDispatch() {
+        // Substitute both siblings with this test program. Verify the
+        // launcher never expands a custom ID to a name or address in argv.
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const auto app = dir.filePath("streamhub-open");
+        QVERIFY(QFile::copy(QCoreApplication::applicationDirPath() + "/streamhub-open", app));
+        for (const auto *name : {"streamhub-wpe", "streamhub-youtube"})
+            QVERIFY(QFile::link(QCoreApplication::applicationFilePath(), dir.filePath(name)));
+        QProcessEnvironment env;
+        env.insert("HOME", dir.path());
+        env.insert("XDG_RUNTIME_DIR", dir.path());
+        env.insert("QT_QPA_PLATFORM", "offscreen");
+        env.insert("STREAMHUB_TEST_DISPATCH", "1");
+        auto launch = [&](const QStringList &args, int code) {
+            QProcess child;
+            child.setProcessEnvironment(env);
+            child.setWorkingDirectory(dir.path());
+            child.start(app, args);
+            QVERIFY(child.waitForFinished(3000));
+            QCOMPARE(child.exitStatus(), QProcess::NormalExit);
+            QCOMPARE(child.exitCode(), code);
+            QVERIFY(child.readAllStandardOutput().isEmpty());
+            QVERIFY(!child.readAllStandardError().contains("private-fixture"));
+        };
+        launch({"--youtube"}, 0);
+        launch({"--provider", "iplayer"}, 0);
+        launch({"--provider", "custom-example-2"}, 0);
+        launch({"--provider", "youtube"}, 2);
+        launch({"--provider", "custom--a"}, 2);
+        launch({"--provider", "custom-../private-fixture"}, 2);
+        launch({"--provider", "custom-example-2", "https://private-fixture.invalid"}, 2);
+        QVERIFY(!QDir(dir.filePath(".config")).exists());
+    }
+
+    void customProvider() {
+        // An existing owner catches the real launcher and WPE before they
+        // touch a display, browser or network. Never inherit a live profile.
+        using Owner = web::ProfileOwner;
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const auto runtime = dir.path().toUtf8();
+        const auto profile = dir.filePath("streamhub/wpe/data").toUtf8();
+        const auto folder = dir.filePath("config/stream");
+        const auto settings = folder + "/services.json";
+        QVERIFY(QDir().mkpath(folder));
+        QProcessEnvironment env;
+        env.insert("HOME", dir.path());
+        env.insert("XDG_CONFIG_HOME", dir.filePath("config"));
+        env.insert("XDG_DATA_HOME", dir.path());
+        env.insert("XDG_RUNTIME_DIR", dir.path());
+        env.insert("XDG_ACTIVATION_TOKEN", "fixture-activation");
+        env.insert("WAYLAND_DISPLAY", "missing-test-display");
+        env.insert("WPE_DISPLAY", "not-a-display");
+        const web::Site site{"custom-example-2", "https://private-fixture.invalid", "Fixture"};
+        Owner active;
+        QStringList tokens;
+        bool stopped = false;
+        active.onActivate = [&](const std::string &value) { tokens << QString::fromStdString(value); };
+        active.onStop = [&] { stopped = true; };
+        QCOMPARE(active.acquire(profile, runtime, &site, ""), Owner::Result::Primary);
+        // A lightweight activation must not bypass the saved enabled flag.
+        QVERIFY(!Owner::activateExisting(profile, runtime, &site, ""));
+        const auto run = [&](bool launcher, bool valid) {
+            const auto binary = launcher ? "/streamhub-open" : "/streamhub-wpe";
+            QProcess child;
+            child.setWorkingDirectory(dir.path());
+            child.setProcessEnvironment(env);
+            child.start(QCoreApplication::applicationDirPath() + binary, {"--provider", site.id});
+            QVERIFY(child.waitForFinished(4000));
+            QCOMPARE(child.exitStatus(), QProcess::NormalExit);
+            QCOMPARE(child.exitCode(), valid ? 0 : 2);
+            QVERIFY(child.readAllStandardOutput().isEmpty());
+            const auto errors = child.readAllStandardError();
+            QVERIFY(!errors.contains("private-fixture") && !errors.contains("://")
+                    && !errors.contains(site.id) && (!valid || errors.isEmpty()));
+            g_main_context_iteration(nullptr, false);
+            if (valid) QCOMPARE(tokens, QStringList{"fixture-activation"});
+            else QVERIFY(tokens.isEmpty());
+            tokens.clear();
+            QVERIFY(!stopped);
+        };
+        auto save = [&](const QByteArray &entries) {
+            QSaveFile file(settings);
+            QVERIFY(file.open(QIODevice::WriteOnly));
+            QVERIFY(file.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner));
+            const QByteArray raw = "{\"custom\":[" + entries + "],\"enabled\":{\"youtube\":true}}\n";
+            QCOMPARE(file.write(raw), raw.size());
+            QVERIFY(file.commit());
+        };
+        const QByteArray entry = "{\"id\":\"custom-example-2\",\"name\":\"Café : \\\"private-fixture\\\"\","
+                                 "\"url\":\"https://private-fixture.invalid\",\"enabled\":true}";
+        run(true, false);
+        save(entry);
+        run(false, true);
+        run(true, true);
+        for (const auto *endpoint : {"http://localhost:8096", "http://192.168.0.1:80/web",
+                                     "http://[::1]:8096/", "https://example.invalid/a?q=one%20two#/web?plain=true"}) {
+            save(QByteArray(entry).replace(site.url, endpoint));
+            run(true, true);
+        }
+        for (const auto *endpoint : {"file:///tmp/fixture", "javascript:alert(1)", "https:///no-host", "http:// :1234",
+                                     "http://host:65536", "http://host:0/", "http://host:/", "http://a..b",
+                                     "http://127.0.0.256:8080", "https://host/%00", "https://host/%1f",
+                                     "https://user:pass@test.invalid", "https://@host", "https://user%40host",
+                                     "https://host\\path", "https://host/%ZZ", "https://host/%0a",
+                                     "https://host/?api_key=test", "https://host/#/route?%61ccess_token=test",
+                                     "https://host/#X-Plex-Token=test"}) {
+            save(QByteArray(entry).replace(site.url, endpoint));
+            run(true, false);
+        }
+        auto disabled = QByteArray(entry).replace("true", "false");
+        for (const auto &bad : QList<QByteArray>{
+                 disabled, entry + "," + disabled, disabled + "," + entry,
+                 QByteArray(entry).replace("true", "1"), QByteArray(entry).replace("true", "\"true\""),
+                 QByteArray(entry).replace("true", "false,\"enabled\":true"),
+                 QByteArray(entry).replace(site.id, "custom-other"),
+                 QByteArray(entry).replace("Café", "\\u0000"), QByteArray(entry).replace("Café", " "),
+                 QByteArray(entry).replace("Café", QByteArray(97, 'a')), QByteArray("broken")}) {
+            save(bad);
+            run(true, false);
+        }
+        save(entry);
+        QVERIFY(!chmod(settings.toUtf8(), 0644));
+        run(true, false);
+        QVERIFY(!chmod(settings.toUtf8(), 0600));
+        const auto other = folder + "/other.json";
+        QVERIFY(!link(settings.toUtf8(), other.toUtf8()));
+        run(false, false);
+        QVERIFY(QFile::remove(settings));
+        QVERIFY(QFile::link(other, settings));
+        run(true, false);
+        QVERIFY(QFile::remove(settings));
+        QVERIFY(!mkfifo(settings.toUtf8(), 0600));
+        run(false, false);
+        QVERIFY(QFile::remove(settings));
+        save(entry);
+        QVERIFY(!chmod(folder.toUtf8(), 0770));
+        run(true, false);
+        QVERIFY(!chmod(folder.toUtf8(), 0700));
+        run(true, true);
+        QVERIFY(QDir(QString::fromUtf8(profile)).isEmpty());
     }
 
     void activateExisting() {
@@ -774,14 +958,24 @@ private slots:
         const QList<QStringList> invalid = {{"--site-check", "unknown"}, {"--site-check", "youtube", "--media-check"},
             {"--url-stdin"}, {"--url-stdin", "unexpected"}, {"--media-check"}, {"--invalid"},
             {"--provider"}, {"--provider", "youtube"}, {"--provider", "../iplayer"},
+            {"--activate-stdin", "--url-stdin"}, {"--activate-stdin", "https://test.invalid"},
+            {"--provider", "iplayer", "--activate-stdin", "--activate-stdin"},
             {"--title", "--provider", "iplayer"}, {"--provider", "iplayer", "--url-stdin"}, {"--provider", "iplayer", "--title", "private-fixture"},
             {"--provider", "iplayer", "--site-check"}, {"--media-check", "--provider", "iplayer"},
+            {"--provider", "custom-a", "--url-stdin"}, {"--provider", "custom-a", "--title", "private-fixture"},
+            {"--provider", "custom-a", "--provider", "iplayer"}, {"--site-check", "custom-a"},
+            {"--provider", "custom-a", "https://private-fixture.invalid"},
             {"--provider", "iplayer", "--provider", "plex"}, {"--list-providers", "--provider", "iplayer"},
             {"--provider", "https://private-fixture.invalid"}, {"--provider", "iplayer", "https://private-fixture.invalid"},
             {"https://private-fixture.invalid", "--provider", "iplayer"}};
         for (const auto &args : invalid) {
             QProcess child;
             child.setWorkingDirectory(dir.path());
+            QProcessEnvironment env;
+            env.insert("HOME", dir.path());
+            env.insert("XDG_CONFIG_HOME", dir.path());
+            env.insert("XDG_RUNTIME_DIR", dir.path());
+            child.setProcessEnvironment(env);
             child.start(wpe, args);
             if (args.size() == 1 && args.first() == "--url-stdin") child.write("file:///private-fixture\n");
             child.closeWriteChannel();
@@ -797,6 +991,14 @@ private slots:
 int main(int argc, char **argv) {
     QCoreApplication app(argc, argv);
 #ifdef TEST_WPE_PLATFORM
+    if (qEnvironmentVariableIsSet("STREAMHUB_TEST_DISPATCH")) {
+        const auto exe = QFileInfo(app.arguments().first()).fileName();
+        const auto args = app.arguments().mid(1);
+        if (exe == "streamhub-youtube" && args.isEmpty()) return 0;
+        if (exe == "streamhub-wpe" && (args == QStringList{"--provider", "iplayer"}
+                                    || args == QStringList{"--provider", "custom-example-2"})) return 0;
+        return 45;
+    }
     if (app.arguments().value(1) == "--profile-owner") return ownerStub(app.arguments());
 #endif
     if (app.arguments().value(1) == "--stub") return stub(app.arguments());

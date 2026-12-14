@@ -12,6 +12,10 @@ Item {
     anchors.fill: parent
     visible: !backend.playing
     focus: !backend.playing
+    readonly property bool showNav: !host.webFullscreen && !(backend.activeWebUrl.length > 0 && host.visibility === Window.FullScreen)
+    readonly property bool shortView: !backend.tvMode && host.height < 500
+    readonly property bool compactHeader: !backend.tvMode && (host.compact || shortView)
+    readonly property bool gridHeader: host.tvGrid || (compactHeader && host.hasResults)
 
     // ── Content Stage (tracks sidebar width on wide, bottom bar on compact) ──
     Item {
@@ -19,8 +23,8 @@ Item {
         anchors.bottom: parent.bottom
         anchors.right: parent.right
         anchors.left: parent.left
-        anchors.leftMargin: (!host.compact && navRail.visible) ? navRail.width : 0
-        anchors.bottomMargin: (host.compact && navRail.visible) ? 56 : 0
+        anchors.leftMargin: navRail.visible ? navRail.width : 0
+        anchors.bottomMargin: phoneBar.visible ? phoneBar.height : 0
 
         // ── Full-Bleed Embedded Web Service (Zero Browser Chrome) ──────
         Loader {
@@ -78,14 +82,15 @@ Item {
             Item {
                 id: heroBanner
                 Layout.fillWidth: true
-                Layout.preferredHeight: host.tvGrid ? 78 : host.tvEmpty && !host.historyItems.length && !backend.searching ? host.height - 24 : 268
+                Layout.preferredHeight: compactHeader ? (host.hasResults ? (host.width < 600 ? 118 : 68) : Math.min(260, parent.height))
+                    : host.tvGrid ? 78 : host.tvEmpty && !host.historyItems.length && !backend.searching ? host.height - 24 : 268
                 clip: true
 
                 // Background artwork
                 Thumbnail {
                     anchors.fill: parent
                     sourceSize.width: backend.tvMode ? 960 : Math.min(1280, Math.ceil(width / 128) * 128)
-                    artwork: !host.tvGrid && host.featuredVideo ? (host.featuredVideo.heroThumbnail || host.featuredVideo.thumbnail || "") : ""
+                    artwork: !browseRoot.gridHeader && host.featuredVideo ? (host.featuredVideo.heroThumbnail || host.featuredVideo.thumbnail || "") : ""
                     visible: status === Image.Ready
                 }
 
@@ -127,23 +132,26 @@ Item {
 
                 ColumnLayout {
                     anchors.fill: parent
-                    anchors.leftMargin: 28
-                    anchors.rightMargin: 28
-                    anchors.topMargin: 18
-                    anchors.bottomMargin: 20
-                    spacing: 14
+                    anchors.leftMargin: compactHeader ? 12 : 28
+                    anchors.rightMargin: anchors.leftMargin
+                    anchors.topMargin: compactHeader ? 6 : 18
+                    anchors.bottomMargin: compactHeader ? 8 : 20
+                    spacing: compactHeader ? 6 : 14
 
                     // Search and categories
-                    RowLayout {
+                    GridLayout {
                         Layout.fillWidth: true
-                        spacing: 10
+                        columns: host.width < 600 && !backend.tvMode ? 2 : 5
+                        columnSpacing: 10
+                        rowSpacing: 0
 
                         TextField {
                             id: searchField
                             visible: !backend.tvMode
                             objectName: "searchField"
-                            Layout.preferredWidth: 320
-                            Layout.maximumWidth: 420
+                            Layout.fillWidth: parent.columns === 2
+                            Layout.minimumWidth: 0
+                            Layout.preferredWidth: Math.min(host.width * .31, 320)
                             placeholderText: qsTr("Search YouTube...")
                             font.pixelSize: backend.tvMode ? 18 : 13
                             leftPadding: 14
@@ -198,10 +206,11 @@ Item {
                             }
                         }
 
-                        Item { visible: !backend.tvMode; Layout.preferredWidth: 8 }
+                        Item { visible: !backend.tvMode && !compactHeader; Layout.preferredWidth: 8 }
 
                         Flickable {
                             id: categoryStrip
+                            Layout.columnSpan: parent.columns === 2 ? 2 : 1
                             Layout.fillWidth: true
                             Layout.preferredHeight: Math.max(40, categoryRow.height)
                             Layout.minimumWidth: 0
@@ -274,17 +283,17 @@ Item {
                             objectName: "statusLabel"
                             textFormat: Text.PlainText
                             text: backend.searching ? qsTr("Loading...") : qsTr("Showing cached videos")
-                            visible: backend.searching || (host.hasResults && backend.searchError.length > 0)
+                            visible: !compactHeader && (backend.searching || (host.hasResults && backend.searchError.length > 0))
                             font.pixelSize: backend.tvMode ? 16 : 12
                             opacity: 0.7
                         }
                     }
 
-                    Item { visible: !host.tvGrid; Layout.fillHeight: true }
+                    Item { visible: !browseRoot.gridHeader; Layout.fillHeight: true }
 
                     // Hero Video Metadata & Primary Play CTA
                     ColumnLayout {
-                        visible: !host.tvGrid
+                        visible: !browseRoot.gridHeader
                         Layout.fillWidth: true
                         Layout.maximumWidth: host.tvEmpty && !backend.searchError ? 320 : 660
                         Layout.alignment: host.tvEmpty ? Qt.AlignHCenter : Qt.AlignLeft
@@ -323,7 +332,7 @@ Item {
                             textFormat: Text.PlainText
                             text: host.featuredVideo ? host.featuredVideo.title
                                   : backend.searching ? qsTr("Loading...") : backend.searchError || qsTr("StreamHub")
-                            font.pixelSize: backend.tvMode ? 30 : 26
+                            font.pixelSize: backend.tvMode ? 30 : compactHeader ? 20 : 26
                             font.weight: Font.Bold
                             maximumLineCount: 2
                             wrapMode: Text.WordWrap
@@ -509,9 +518,9 @@ Item {
             Item {
                 Layout.fillWidth: true
                 Layout.fillHeight: true
-                Layout.leftMargin: 20
-                Layout.rightMargin: 20
-                Layout.bottomMargin: 12
+                Layout.leftMargin: host.compact ? 4 : 20
+                Layout.rightMargin: host.compact ? 4 : 20
+                Layout.bottomMargin: host.compact ? 4 : 12
                 visible: !host.tvEmpty || backend.searching
 
                 GridView {
@@ -769,17 +778,65 @@ Item {
         }
     }
 
-    // ── Static Left TV / Touch Navigation Rail (bottom bar on compact < 640px) ──
+    // Keep the two navigation layouts independent when a window rotates.
+    // Changing both anchors and size on one item could leave it full-screen.
+    Rectangle {
+        id: phoneBar
+        objectName: "compactNav"
+        anchors { left: parent.left; right: parent.right; bottom: parent.bottom }
+        height: 56
+        visible: host.compact && browseRoot.showNav
+        color: theme.colors.lighter_background || theme.background
+        RowLayout {
+            anchors.fill: parent
+            spacing: 0
+            Repeater {
+                model: phoneBar.visible ? [qsTr("Home"), qsTr("Search"), qsTr("Apps"), qsTr("Controls")] : []
+                delegate: AbstractButton {
+                    id: nav
+                    required property string modelData
+                    required property int index
+                    objectName: index === 2 ? "compactApps" : "compactAction" + index
+                    Layout.fillWidth: true
+                    Layout.fillHeight: true
+                    Layout.preferredWidth: 1
+                    padding: 0
+                    text: modelData
+                    readonly property bool selected: index === 0 ? !host.typing && !backend.activeWebUrl.length
+                        : index === 1 ? searchField.activeFocus : index === 2 ? host.servicesModal.visible : host.controlCenter.visible
+                    background: Rectangle { color: nav.down || nav.hovered || nav.visualFocus ? theme.colors.selection : "transparent" }
+                    contentItem: Label {
+                        objectName: "caption-" + nav.objectName
+                        text: nav.text
+                        font.pixelSize: 13
+                        font.weight: nav.selected ? Font.Bold : Font.Medium
+                        color: nav.selected ? theme.accent : theme.foreground
+                        horizontalAlignment: Text.AlignHCenter
+                        verticalAlignment: Text.AlignVCenter
+                        elide: Text.ElideRight
+                    }
+                    onClicked: {
+                        if (index === 2) host.servicesModal.open()
+                        else if (index === 3) host.openControlCenter()
+                        else {
+                            backend.closeWebService()
+                            if (index === 1) host.openSearch()
+                            else browseRoot.forceActiveFocus()
+                        }
+                    }
+                }
+            }
+        }
+    }
     Rectangle {
         id: navRail
+        objectName: "hubRail"
         z: 20
-        anchors.top: host.compact ? undefined : parent.top
+        anchors.top: parent.top
         anchors.bottom: parent.bottom
         anchors.left: parent.left
-        anchors.right: host.compact ? parent.right : undefined
-        width: host.compact ? parent.width : 72
-        height: host.compact ? 56 : parent.height
-        visible: !host.webFullscreen && !(backend.activeWebUrl.length > 0 && host.visibility === Window.FullScreen)
+        width: 72
+        visible: !host.compact && browseRoot.showNav
         color: theme.colors.lighter_background || theme.background
 
         // Subtle right divider
@@ -794,7 +851,7 @@ Item {
 
         ColumnLayout {
             anchors.fill: parent
-            readonly property bool shortRail: backend.tvMode && height < 550
+            readonly property bool shortRail: height < 550
             id: railLayout
             anchors.topMargin: backend.tvMode ? 10 : 16
             anchors.bottomMargin: anchors.topMargin
@@ -848,7 +905,7 @@ Item {
                 id: serviceScroll
                 Layout.fillWidth: true
                 Layout.preferredHeight: serviceColumn.implicitHeight
-                Layout.maximumHeight: backend.tvMode ? Math.max(46, railLayout.height - (railLayout.shortRail ? 172 : 226)) : serviceColumn.implicitHeight
+                Layout.maximumHeight: Math.max(46, railLayout.height - (railLayout.shortRail ? 172 : 226))
                 contentHeight: serviceColumn.implicitHeight
                 clip: true
                 boundsBehavior: Flickable.StopAtBounds
@@ -869,7 +926,7 @@ Item {
                     spacing: railLayout.spacing
                     Repeater {
                         id: serviceRepeater
-                        model: backend.services
+                        model: navRail.visible ? backend.services : []
                         delegate: Rectangle {
                             id: svcBtn
                             required property var modelData
@@ -997,7 +1054,8 @@ Item {
                 border.width: chosen ? host.focusBorder : 0
                 border.color: theme.accent
                 ToolTip.visible: navAddMouse.containsMouse || (chosen && !host.typing)
-                ToolTip.text: qsTr("Manage Services")
+                objectName: "manageApps"
+                ToolTip.text: qsTr("Apps & accounts")
 
                 Label {
                     anchors.centerIn: parent

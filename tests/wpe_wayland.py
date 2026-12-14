@@ -22,6 +22,9 @@ from web_remote import NATIVE_PROGRAMS, insert_search, receiver_session
 
 APP_ID = "org.omarchy.streamhub-jellyfin"
 HUB_ID = "org.omarchy.streamhub-wpe"
+CUSTOM_ID = "custom-library-2"
+CUSTOM_APP = "org.omarchy.streamhub-" + CUSTOM_ID
+CUSTOM_NAME = "Local Library"
 seen = []
 reused = []
 notice = []
@@ -277,12 +280,13 @@ onpageshow = e => {
             self.send_response(204)
             self.end_headers()
             return
-        if self.path in ("/seen-home", "/seen-next", "/no-focus"):
+        if self.path in ("/seen-home", "/seen-next", "/seen-library", "/seen-episode", "/no-focus"):
             seen.append(self.path)
             self.send_response(204)
             self.end_headers()
             return
-        if self.path not in ("/", "/next"):
+        page = {"/": "home", "/next": "next", "/library": "library", "/episode": "episode"}.get(self.path)
+        if not page:
             self.send_response(404)
             self.end_headers()
             return
@@ -292,12 +296,13 @@ onpageshow = e => {
         self.send_header("Cache-Control", "no-store")
         self.send_header("Set-Cookie", "streamhub_fixture=1; Max-Age=300; Path=/; SameSite=Lax")
         self.end_headers()
-        page = "home" if self.path == "/" else "next"
+        background = {"library": "#24443a", "episode": "#46304c"}.get(page, "#172234")
+        destination = "/episode" if page == "library" else "/next"
         self.wfile.write(f"""<!doctype html><title>Fixture</title>
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<style>body{{background:#172234;color:#fff;font:22px sans-serif;padding:5vw}}
+<style>body{{background:{background};color:#fff;font:22px sans-serif;padding:5vw}}
 button{{font:inherit;padding:1em}}</style><h1>{page}</h1>
-<button autofocus onclick="location.href='/next'">Select</button>
+<button autofocus onclick="location.href='{destination}'">Select</button>
 <input type="search" placeholder="Search"><input type="password" placeholder="Password">
 <script>
 const [query, password] = document.querySelectorAll("input");
@@ -481,6 +486,62 @@ def media_fixture(root, cleanup, run, servers, *, audio=False):
     return flow
 
 
+def prepare_entries(binary, root, env):
+    """Generate both entries using the same CLI a user would run."""
+    hub = binary.with_name("streamhub")
+    launcher = binary.with_name("streamhub-open")
+    for executable in (binary, hub, launcher):
+        assert executable.is_file(), "Build streamhub, streamhub-open and streamhub-wpe together"
+    # Do not discover a real desktop entry on this host, even on a system
+    # with a copy of Jellyfin installed globally.
+    bindir = root/"bin"
+    bindir.mkdir()
+    (bindir/launcher.name).symlink_to(launcher)
+    (root/"empty-share").mkdir()
+    (root/"no-alsa.conf").touch()
+    env.update(PATH=str(bindir)+":/usr/bin:/bin", GDK_BACKEND="wayland",
+               XDG_DATA_DIRS=str(root/"empty-share"), GSETTINGS_SCHEMA_DIR="/usr/share/glib-2.0/schemas",
+               GSETTINGS_BACKEND="memory", GIO_USE_VFS="local", TMPDIR=str(root),
+               ALSA_CONFIG_PATH=str(root/"no-alsa.conf"), PULSE_SERVER="unix:"+str(root/"no-audio"))
+    data = Path(env["XDG_DATA_HOME"])
+
+    def manage(action, value):
+        result = sp.run([hub, "apps", action, value], cwd=root, env={**env, "QT_QPA_PLATFORM": "offscreen"},
+                        stdin=sp.DEVNULL, capture_output=True, timeout=12)
+        assert result.returncode == 0, "apps " + action + " failed"
+        assert b"localhost" not in result.stdout + result.stderr, "reported a private endpoint"
+
+    source = root/"service.json"
+    source.write_text(json.dumps(dict(name=CUSTOM_NAME, id=CUSTOM_ID, url="http://localhost:8096/library")))
+    source.chmod(0o600)
+    manage("import", source)
+    source.unlink()
+    manage("enable", "jellyfin")
+    for ident, slug in ((APP_ID, "jellyfin"), (CUSTOM_APP, CUSTOM_ID)):
+        path = data/"applications"/(ident + ".desktop")
+        assert path.is_file() and not path.is_symlink()
+        sp.run(["desktop-file-validate", path], cwd=root, env=env, timeout=5,
+               stdout=sp.DEVNULL, stderr=sp.DEVNULL, check=True)
+        lines = path.read_text().splitlines()
+        assert "Exec=streamhub-open --provider " + slug in lines and "TryExec=streamhub-open" in lines
+        assert "StartupWMClass=" + ident in lines and "Icon=" + ident + "-managed" in lines
+        assert (data/"icons/hicolor/scalable/apps"/(ident + "-managed.svg")).is_file()
+        assert not any("localhost" in line or "://" in line for line in lines)
+    settings = Path(env["XDG_CONFIG_HOME"])/"stream/services.json"
+    assert settings.is_file() and settings.stat().st_mode & 0o777 == 0o600
+
+    def disable():
+        manage("disable", CUSTOM_ID)
+        entry = data/"applications"/(CUSTOM_APP + ".desktop")
+        assert not entry.exists() or "Hidden=true" in entry.read_text().splitlines()
+        result = sp.run([launcher, "--provider", CUSTOM_ID], cwd=root, env=env,
+                        stdin=sp.DEVNULL, timeout=6, capture_output=True)
+        assert result.returncode == 2, "a stale shortcut still opened a disabled service"
+        assert b"localhost" not in result.stdout + result.stderr
+
+    return disable
+
+
 def main(args, root, cleanup):
     # Do not copy inherited environment, credentials, sockets or profile paths.
     env = {"PATH": "/usr/bin", "HOME": str(root), "LC_ALL": "C.UTF-8",
@@ -578,11 +639,11 @@ def main(args, root, cleanup):
             print("PASS receiver snapshot and key selection", identity, expected, flush=True)
         return state["SearchSession"]["data"]
 
-    def check_search():
+    def check_search(identity=APP_ID):
         def reject(session, *, search=False):
-            assert focused(APP_ID) and args.receiver
+            assert focused(identity) and args.receiver
             if args.receiver.name in NATIVE_PROGRAMS:
-                with receiver_session(args.receiver, root, env, focused(APP_ID)["pid"]) as wire:
+                with receiver_session(args.receiver, root, env, focused(identity)["pid"]) as wire:
                     wire.expect(rb"State Browser None [0-9]+")
                     mode = b" masked" if search else b""
                     current = wire.expect(rb"Keyboard ([a-f0-9]{12})" + mode)[1]
@@ -590,23 +651,23 @@ def main(args, root, cleanup):
                     wire.send(b"Text " + old_grant + b" 0 stale")
                     wire.expect(b"Rejected")
                 return
-            sp.run(["python3", "-IB", "-c", CHECK_BROWSER_TEXT, str(args.receiver), APP_ID],
+            sp.run(["python3", "-IB", "-c", CHECK_BROWSER_TEXT, str(args.receiver), identity],
                    cwd=root, env=env, input=str(session).encode(), timeout=5, check=True)
 
         key("Tab")
-        session = controls(0, search=True)
+        session = controls(0, identity, search=True)
         if args.receiver:
-            old_grant = insert_search(args.receiver, root, env, app.pid, "Café 夢 & Mars!?")
+            old_grant = insert_search(args.receiver, root, env, focused(identity)["pid"], "Café 夢 & Mars!?")
             key("BackSpace")
             key("Return")
             until(lambda: search_events, "Unicode search submission")
             assert search_events == ["/submitted"], search_events
         key("Tab")
-        controls(0)
+        controls(0, identity)
         if args.receiver:
             reject(session)
         run("wtype", "-s", "240", "-M", "shift", "-k", "Tab", "-m", "shift", "-s", "100")
-        assert controls(0, search=True) != session
+        assert controls(0, identity, search=True) != session
         if args.receiver:
             reject(session, search=True)
             assert search_events == ["/submitted"]
@@ -690,6 +751,190 @@ def main(args, root, cleanup):
     # Keep the seat's keyboard capability stable across all key events.
     spawn("wtype", "-s", "120000" if args.recovery else "60000")
     time.sleep(.25)
+    if args.hub_entry:
+        from host_metrics import descendant_sample, survivors_of
+        disable = prepare_entries(args.binary, root, env)
+        # This is the normal Hub window. Its screenshot mode suppresses
+        # public feeds and TLS warmup while the private display drives it.
+        hub = args.binary.with_name("streamhub")
+        private = dict(env, QT_QPA_PLATFORM="wayland", QT_QUICK_BACKEND="software",
+                       OMARCHY_LOOK_SCREENSHOT=str(root/"exit.png"), OMARCHY_LOOK_DELAY_MS="75000")
+        process = sp.Popen([hub, "--tv"], env=private, cwd=root, stdin=sp.DEVNULL,
+                           stdout=sp.DEVNULL, stderr=sp.DEVNULL)
+        cleanup.callback(stop, process)
+        until(lambda: focused("streamhub"), "focused StreamHub", 12)
+
+        def manager():
+            run("wtype", "-s", "300", "-M", "ctrl", "-k", "comma", "-m", "ctrl", "-s", "320")
+
+        def down(n):
+            run("wtype", "-s", "160", *(["-k", "Down", "-s", "80"] * n), "-s", "240")
+
+        def capture(label):
+            if args.out:
+                args.out.mkdir(parents=True, exist_ok=True, mode=0o700)
+                run("grim", str(args.out/("hub-" + label + ".png")))
+
+        manager()
+        down(7)
+        key("Right")
+        capture("before")
+        entry = Path(env["XDG_DATA_HOME"])/"applications/org.omarchy.streamhub-twitch.desktop"
+        assert not entry.exists()
+        key("Return")
+        until(entry.exists, "TV action added a real Twitch launcher")
+        assert "Exec=streamhub-open --provider twitch" in entry.read_text().splitlines()
+        capture("after")
+        key("Return")
+        until(lambda: not entry.exists(), "TV action removed the launcher")
+        down(5)
+        capture("custom")
+        key("Return")
+        wait_page("library", 1)
+        until(lambda: painted((36, 68, 58)), "Hub launched the provider page")
+
+        def web_window():
+            return next((w for w in windows() if w["app_id"] == CUSTOM_APP and w["focused"]), None)
+
+        owner = until(web_window, "Hub used the dedicated identity")["pid"]
+        assert Path(f"/proc/{owner}/exe").samefile(args.binary)
+        assert len(windows()) == 2
+        key("Return")
+        wait_page("episode", 1)
+        capture("episode")
+        run("swaymsg", "workspace number 2")
+        until(lambda: not web_window(), "defocused browser")
+        assert spawn("gtk-launch", CUSTOM_APP).wait(8) == 0
+        assert until(web_window, "restored through the desktop icon")["pid"] == owner
+        until(lambda: painted((70, 48, 76)), "same episode after reactivation")
+        assert seen == ["/seen-library", "/seen-episode"]
+        # Keep both surfaces together so Back can uncover the Hub without
+        # a manual workspace change after WebKit exits.
+        run("swaymsg", '[app_id="^streamhub$"] focus')
+        until(lambda: any(w["app_id"] == "streamhub" and w["focused"] for w in windows()),
+              "backgrounded the web player")
+        manager()
+        key("Return")
+        assert until(web_window, "same window through the manager")["pid"] == owner
+        # Sway may tile the two windows when focusing the underlying Hub.
+        until(lambda: painted((70, 48, 76), divisor=12), "same episode after manager reactivation")
+        assert seen == ["/seen-library", "/seen-episode"]
+        capture("resumed")
+        tree = descendant_sample(owner)
+        assert tree
+        key("Escape")
+        wait_page("library", 2)
+        key("Escape")
+        until(lambda: focused("streamhub") and not survivors_of(tree), "browser cleanup and Hub focus", 12)
+        manager()
+        capture("returned")
+        # The same row must remain selected, including after the provider
+        # process has gone away. Exercise its action without navigating.
+        custom = entry.with_name(CUSTOM_APP + ".desktop")
+        key("Right")
+        key("Return")
+        until(lambda: not custom.exists(), "restored selection hid the custom launcher")
+        key("Return")
+        until(custom.exists, "restored the custom launcher")
+        key("Escape")
+        key("q")
+        assert process.wait(8) == 0 and not windows()
+        disable()
+        print("PASS Hub published and hid a launcher, opened its custom app, restored the episode"
+              " through the icon and received focus after browser exit")
+        return
+    if args.custom_entry:
+        from host_metrics import descendant_sample, survivors_of
+        disable = prepare_entries(args.binary, root, env)
+        if args.out:
+            args.out.mkdir(parents=True, exist_ok=True, mode=0o700)
+
+        def paint(label, rgb):
+            until(lambda: painted(rgb), "painted " + label)
+            observed = time.monotonic()
+            if args.out:
+                run("grim", str(args.out/("wpe-" + args.form + "-" + label + ".png")))
+            return observed
+
+        def desktop(ident):
+            def ready():
+                window = focused(ident)
+                title = CUSTOM_NAME if ident == CUSTOM_APP else "Jellyfin"
+                fullscreen = args.form in ("tv", "tablet", "phone")
+                if window and window["name"] == title and bool(window["fullscreen_mode"]) == fullscreen:
+                    return window
+            assert spawn("gtk-launch", ident).wait(8) == 0
+            window = until(ready, "desktop entry identity, focus and sizing for " + ident, 15)
+            assert Path(f"/proc/{window['pid']}/exe").samefile(args.binary)
+            return window["pid"]
+
+        def close_fixture():
+            # gtk-launch exits before its child. On assertion failure close
+            # only our own remaining client on this private headless display.
+            try:
+                for window in windows():
+                    if (window["app_id"] in (APP_ID, CUSTOM_APP)
+                            and Path(f"/proc/{window['pid']}/exe").samefile(args.binary)):
+                        run("swaymsg", "-q", f"[con_id={window['id']}] kill")
+            except (OSError, sp.SubprocessError):
+                pass
+        cleanup.callback(close_fixture)
+
+        start = time.monotonic()
+        owner = desktop(CUSTOM_APP)
+        wait_page("library", 1)
+        startup = round(1000 * (paint("custom", (36, 68, 58)) - start))
+        controls(0, CUSTOM_APP)
+        native = args.receiver and args.receiver.name in NATIVE_PROGRAMS
+        if args.form == "tv" and (native or not args.receiver):
+            check_search(CUSTOM_APP)
+            run("wtype", "-s", "240", "-M", "shift", "-k", "Tab", "-m", "shift", "-s", "100")
+            controls(0, CUSTOM_APP)
+        if native:
+            with receiver_session(args.receiver, root, env, owner) as wire:
+                wire.navigate(b"Select")
+        else:
+            key("Return")
+        wait_page("episode", 1)
+        controls(2, CUSTOM_APP)
+        paint("custom-selection", (70, 48, 76))
+        run("swaymsg", "-q", "workspace number 2")
+        until(lambda: not focused(CUSTOM_APP), "custom defocus")
+        assert desktop(CUSTOM_APP) == owner, "lost the existing custom session"
+        paint("custom-raised", (70, 48, 76))
+        assert seen == ["/seen-library", "/seen-episode"]
+        if native:
+            with receiver_session(args.receiver, root, env, owner) as wire:
+                wire.navigate(b"Back")
+        else:
+            key("XF86Back")
+        wait_page("library", 2)
+        controls(4, CUSTOM_APP)
+        paint("custom-back", (36, 68, 58))
+
+        for ident, page, count, label, rgb in (
+            (APP_ID, "home", 1, "builtin", (23, 34, 52)),
+            (CUSTOM_APP, "library", 3, "custom-return", (36, 68, 58)),
+            (APP_ID, "home", 2, "builtin-return", (23, 34, 52)),
+        ):
+            tree = descendant_sample(owner)
+            assert tree
+            owner = desktop(ident)
+            wait_page(page, count)
+            paint(label, rgb)
+            controls(0, ident)
+            assert reused[-1], "the shared fixture session did not survive the switch"
+            until(lambda: not survivors_of(tree), "previous browser and workers exit", 10)
+        disable()
+        assert focused(APP_ID)["pid"] == owner and seen[-1] == "/seen-home"
+        controls(0)
+        tree = descendant_sample(owner)
+        assert tree
+        key("Menu")
+        until(lambda: not windows() and not survivors_of(tree), "final browser and workers exit", 10)
+        print(f"PASS {args.form} custom entry painted in {startup} ms, navigation, reactivation,"
+              " three desktop switches, stale shortcut rejection and exit", flush=True)
+        return
     if args.audio_focus:
         # A mock native owner records Pause without a public media dependency.
         (root/"no-alsa.conf").touch()
@@ -870,11 +1115,17 @@ if __name__ == "__main__":
     parser.add_argument("--gst-plugins", type=Path, action="append", default=[], metavar="DIR",
                         help="directory of trusted local GStreamer .so files for the disposable test profile (repeatable)")
     mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--hub-entry", action="store_true",
+                      help="drive Apps & accounts in a real Hub window on a private TV display")
+    mode.add_argument("--custom-entry", action="store_true",
+                      help="generate and exercise custom and Jellyfin desktop entries on loopback only")
     mode.add_argument("--audio-focus", action="store_true", help="check TV audio focus with a mock MPRIS peer")
     mode.add_argument("--media-probe", action="store_true", help="only check the generated local video and codec support")
     mode.add_argument("--recovery", action="store_true",
                       help="also exercise the 20-second launch deadline and sustained playback using ffmpeg")
     args = parser.parse_args()
+    if args.hub_entry and (args.form != "tv" or args.receiver):
+        parser.error("--hub-entry uses the TV form with local input")
     if args.audio_focus and args.form != "tv":
         parser.error("--audio-focus requires --form tv")
     args.binary = args.binary.resolve(strict=True)

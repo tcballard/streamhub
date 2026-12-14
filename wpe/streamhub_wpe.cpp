@@ -17,6 +17,7 @@
 #include "history_focus.h"
 #include "document_start.h"
 #include "profile_owner.h"
+#include "custom_provider.h"
 #include "codec_path.h"
 #include "initial_load.h"
 #ifdef STREAMHUB_WPE_ACTIVATION
@@ -202,7 +203,8 @@ WebKitWebView *onCreateWebView(WebKitWebView *webView, WebKitNavigationAction *a
 void printUsage(const char *argv0) {
     std::fprintf(stderr,
                  "Usage: %s --provider ID [--fullscreen]\n"
-                 "       --list-providers lists launcher IDs, Wayland IDs and names\n"
+                 "       ID selects a built-in or an enabled custom service\n"
+                 "       --list-providers lists built-in launcher IDs, Wayland IDs and names\n"
                  "       [--fullscreen] [--title NAME] <url>|--url-stdin\n"
                  "       --media-check reads clip.mp4 from the working directory\n"
                  "       --site-check ID opens a signed-out landing page\n",
@@ -248,8 +250,11 @@ int main(int argc, char **argv) {
     bool mediaCheck = false;
     bool siteCheck = false;
     bool stdinUrl = false;
+    bool stdinActivate = false;
     bool customTitle = false;
+    const char *providerId = nullptr;
     const web::Site *provider = nullptr;
+    web::Site customSite{};
     std::string title = "StreamHub";
     std::string url;
     std::string probe;
@@ -268,15 +273,16 @@ int main(int argc, char **argv) {
         } else if ((arg == "--title" || arg == "-t") && i + 1 < argc && !customTitle && argv[i + 1][0] != '-') {
             customTitle = true;
             title = argv[++i];
-        } else if (arg == "--provider" && !provider && i + 1 < argc) {
-            provider = web::provider(argv[++i]);
-            if (!provider) return invalid();
+        } else if (arg == "--provider" && !providerId && i + 1 < argc) {
+            providerId = argv[++i];
         } else if (arg == "--media-check" && !mediaCheck) {
             mediaCheck = true;
         } else if (arg == "--site-check" && !siteCheck) {
             siteCheck = true;
         } else if (arg == "--url-stdin" && !stdinUrl) {
             stdinUrl = true;
+        } else if (arg == "--activate-stdin" && !stdinActivate) {
+            stdinActivate = true;
         } else if (argc == 2 && (arg == "--help" || arg == "-h")) {
             printUsage(argv[0]);
             return 0;
@@ -284,10 +290,23 @@ int main(int argc, char **argv) {
             url = arg;
         } else return invalid();
     }
-    if (provider) {
+    if (stdinActivate && !providerId) return invalid();
+    if (providerId) {
         if (siteCheck || mediaCheck || stdinUrl || !url.empty() || customTitle) return invalid();
-        title = provider->name;
-        url = provider->url;
+        provider = web::provider(providerId);
+        if (provider) {
+            title = provider->name;
+            url = provider->url;
+        } else {
+            if (!web::customId(providerId)) return invalid();
+            if (!web::custom::resolve(providerId, title, url)) {
+                g_printerr("StreamHub: check the saved service in Settings.\n");
+                return 2;
+            }
+            // These strings remain owned by main for the full window lifetime.
+            customSite = {providerId, url.c_str(), title.c_str()};
+            provider = &customSite;
+        }
     }
 
     if (stdinUrl) {
@@ -680,6 +699,23 @@ int main(int argc, char **argv) {
         };
         if (activateOnMap) owner.onActivate(startupToken);
         startupToken.clear();
+        // A Hub-owned window can be selected again after switching away.
+        // Use its existing parent pipe, with no second browser or page load.
+        struct Parent { web::ProfileOwner &owner; guint watch = 0; } parent{owner};
+        if (stdinActivate) {
+            parent.watch = g_unix_fd_add(STDIN_FILENO, G_IO_IN, +[](int fd, GIOCondition, gpointer data) -> gboolean {
+                auto &p = *static_cast<Parent *>(data);
+                char request;
+                const auto n = read(fd, &request, 1);
+                if (n < 0 && errno == EINTR) return G_SOURCE_CONTINUE;
+                if (n != 1 || request != 'A') {
+                    p.watch = 0;
+                    return G_SOURCE_REMOVE;
+                }
+                p.owner.onActivate({});
+                return G_SOURCE_CONTINUE;
+            }, &parent);
+        }
 #ifdef STREAMHUB_WPE_IDLE
         // Release the inhibitor and disconnect callbacks before destroying the view.
         WpeWaylandIdle idle;
@@ -687,6 +723,7 @@ int main(int argc, char **argv) {
             idle.watch(webView, wpeView);
 #endif
         if (!released) g_main_loop_run(state.loop);
+        if (parent.watch) g_source_remove(parent.watch);
         owner.onActivate = {};
         owner.onStop = {};
     }

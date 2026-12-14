@@ -1462,6 +1462,87 @@ esac
         }
     }
 
+    void providerTransactions() {
+        QTemporaryDir root;
+        QVERIFY(root.isValid());
+        const auto history = root.filePath("history.json");
+        const auto path = root.filePath("services.json");
+        const auto entry = root.filePath("launcher-data/applications/org.omarchy.streamhub-plex.desktop");
+        const auto icon = root.filePath("launcher-data/icons/hicolor/scalable/apps/org.omarchy.streamhub-plex-managed.svg");
+        Backend first(nullptr, history), stale(nullptr, history);
+        QVERIFY(first.setProviderApp("netflix", true));
+        const auto stamp = cacheInode(path);
+        QVERIFY(stamp);
+        QVERIFY(!stale.setProviderApp("plex", true));
+        QCOMPARE(cacheInode(path), stamp);
+        QVERIFY(!QFile::exists(entry));
+        QVERIFY(!QFile::exists(icon));
+        QCOMPARE(stale.services().size(), 6);
+        QVERIFY(!stale.providerError().isEmpty());
+        stale.refreshProviderApps();
+        QVERIFY(stale.providerError().isEmpty());
+        QCOMPARE(stale.providerApps(), QStringList{"netflix"});
+        QVERIFY(stale.setProviderApp("plex", true));
+        QVERIFY(QFileInfo::exists(entry));
+        QVERIFY(QFileInfo::exists(icon));
+        const auto installed = cacheInode(entry);
+        const auto original = cacheInode(path);
+        QVERIFY(stale.setProviderApp("plex", true));
+        QCOMPARE(cacheInode(entry), installed);
+        QCOMPARE(cacheInode(path), original);
+        // A stale removal restores both files and preserves the other
+        // instance's preferences. Retry after explicitly refreshing.
+        first.refreshProviderApps();
+        first.setCookieBrowser("firefox");
+        QVERIFY(!stale.setProviderApp("plex", false));
+        QVERIFY(QFileInfo::exists(entry));
+        QVERIFY(QFileInfo::exists(icon));
+        stale.refreshProviderApps();
+        QCOMPARE(stale.cookieBrowser(), "firefox");
+        QVERIFY(stale.setProviderApp("plex", false));
+        QVERIFY(!QFile::exists(entry));
+        QVERIFY(!QFile::exists(icon));
+        // A concurrent installer or account write owns the same advisory lock.
+        ProviderApps launchers(history);
+        bool concurrent = true;
+        const auto locked = launchers.withLock([&] {
+            concurrent = stale.setProviderApp("plex", true);
+            return ProviderApps::Result::Ok;
+        });
+        QCOMPARE(locked, ProviderApps::Result::Ok);
+        QVERIFY(!concurrent);
+        QVERIFY(!QFile::exists(entry));
+        QVERIFY(!QFile::exists(icon));
+        QVERIFY(stale.setProviderApp("plex", true));
+        QVERIFY(!QFile::exists(history));
+    }
+
+    void preserveEditedShortcutsOnRecovery() {
+        QTemporaryDir root;
+        const auto history = root.filePath("history.json");
+        const auto entry = root.filePath("launcher-data/applications/org.omarchy.streamhub-plex.desktop");
+        const auto icon = root.filePath("launcher-data/icons/hicolor/scalable/apps/org.omarchy.streamhub-plex-managed.svg");
+        Backend provider(nullptr, history);
+        const auto plex = provider.allServices().at(10).toMap();
+        QCOMPARE(plex.value("id").toString(), "plex");
+        ProviderApps launchers(history);
+        using Result = ProviderApps::Result;
+        QCOMPARE(launchers.publish(plex, true, [] { return false; }), Result::ProfileFailed);
+        QVERIFY(!QFileInfo::exists(entry));
+        QVERIFY(!QFileInfo::exists(icon));
+        const auto result = launchers.publish(plex, true, [&] {
+            write(entry, "local change");
+            return false;
+        });
+        QCOMPARE(result, Result::Recovery);
+        QFile file(entry);
+        QVERIFY(file.open(QFile::ReadOnly));
+        QCOMPARE(file.readAll(), "local change");
+        QVERIFY(!QFile::exists(icon));
+        QVERIFY(!provider.setProviderApp("plex", true));
+        QVERIFY(!QFile::exists(root.filePath("services.json")));
+    }
+
     void themeFallsBack() {
         QTemporaryDir dir;
         Theme theme(dir.path());

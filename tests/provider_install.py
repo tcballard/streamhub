@@ -22,10 +22,14 @@ if not __debug__:
 data = args.parse_args()
 with tempfile.TemporaryDirectory() as d:
     home = Path(d)
-    env = dict(PATH='/usr/bin:/bin', HOME=d, TMPDIR=d, LC_ALL='C.UTF-8')
+    env = dict(PATH='/usr/bin:/bin', HOME=d, TMPDIR=d, LC_ALL='C.UTF-8',
+               XDG_DATA_DIRS=str(home/'system'))
     package = home/'stage'
     prefix = home/'.local'
     app = prefix/'share/applications/org.omarchy.streamhub-youtube.desktop'
+    icons = prefix/'share/icons/hicolor/scalable/apps'
+    hub = app.parent/'streamhub.desktop'
+    hub_icon = icons/'streamhub.svg'
     existing = prefix/'bin/streamhub'
     existing.parent.mkdir(parents=True)
     existing.write_bytes(b'previous')
@@ -48,6 +52,8 @@ with tempfile.TemporaryDirectory() as d:
     assert existing.read_bytes() == b'previous'
     code = command('install')
     assert code.startswith('update-') and app.is_file()
+    assert hub.read_bytes() == (root/'share/streamhub.desktop').read_bytes()
+    assert hub_icon.read_bytes() == (root/'share/streamhub.svg').read_bytes()
     assert "Exec=streamhub-open --youtube\n" in app.read_text()
     assert (prefix/'bin/streamhub-open').read_bytes() == (data.build/'streamhub-open').read_bytes()
     assert existing.read_bytes() == (data.build/'streamhub').read_bytes()
@@ -82,11 +88,17 @@ with tempfile.TemporaryDirectory() as d:
     assert len(local) == 8 and local[:7] == ['timeout','-k','4','70','python3','-IB','-c']
     sp.run(local, input=archive, cwd=home, env=env, timeout=8, check=True)
     assert existing.read_bytes() == b'previous' and not app.exists()
+    assert not hub.exists() and not hub_icon.exists()
     command('rollback',code)
     assert existing.read_bytes() == b'previous' and existing.stat().st_mode & 0o777 == 0o711
     assert not app.exists() and not (prefix/'bin/streamhub-youtube').exists()
     assert not (prefix/'bin/streamhub-open').exists()
     assert unrelated.read_bytes() == b'unrelated desktop'
+    app.write_bytes(saved)
+    app.chmod(0o644)
+    command('rollback',code,fail=True,reason='no longer active')
+    assert app.read_bytes() == saved
+    app.unlink()
     app.symlink_to(unrelated)
     command('install',fail=True)
     assert existing.read_bytes() == b'previous' and unrelated.read_bytes() == b'unrelated desktop'
@@ -104,7 +116,7 @@ with tempfile.TemporaryDirectory() as d:
                env=env, check=True)
         entries = sorted((package/'share/applications').glob('*.desktop'))
         sp.run(['desktop-file-validate',*entries],env=env,check=True)
-        assert len(entries) == (len(sites) + 1 if flags[0]=='--all-providers' else 4)
+        assert len(entries) == (len(sites) + 2 if flags[0]=='--all-providers' else 5)
         manifest = package/'manifest.json'
         original = manifest.read_bytes()
         tampered = json.loads(original)
@@ -154,5 +166,32 @@ with tempfile.TemporaryDirectory() as d:
             leftover.unlink()
         assert not list(prefix.glob('lib/streamhub/gstreamer-1.0/*'))
         assert not list(prefix.glob('share/applications/org.omarchy.streamhub-*.desktop'))
+        assert not hub.exists() and not hub_icon.exists()
         assert existing.read_bytes()==b'previous' and unrelated.read_bytes()==b'unrelated desktop'
     print("PASS optional launchers, catalog identities, extra path rejection and complete rollback")
+
+    # Upgrade a mix of previously packaged, app-managed and hand-edited entries.
+    custom = app.parent/'org.omarchy.streamhub-iplayer.desktop'
+    extra = app.parent/'org.omarchy.streamhub-netflix.desktop'
+    art = icons/(extra.stem+'-managed.svg')
+    canonical = app.parent/'org.omarchy.streamhub-prime.desktop'
+    canonical_icon = icons/(canonical.stem+'.svg')
+    for path in (hub, hub_icon, custom, art):
+        path.write_bytes(b'custom fixture')
+    for path in (canonical, canonical_icon, app, extra):
+        shutil.copyfile(package/path.relative_to(prefix), path)
+    app.write_bytes(app.read_bytes()+b'X-StreamHub-Managed=true\nHidden=true\n')
+    extra.write_text(extra.read_text().replace('Icon='+extra.stem, 'Icon='+art.stem)
+                     + 'X-StreamHub-Managed=true\n')
+    def user_assets():
+        return [(p.stat().st_ino, p.stat().st_mode, p.read_bytes())
+                for p in (hub, hub_icon, custom, app, extra, art, canonical, canonical_icon)]
+
+    initial = user_assets()
+    code = command('install')
+    assert code.startswith('update-') and command('install') == 'verified'
+    assert initial == user_assets()
+    assert all(not (icons/(p.stem+'.svg')).exists() for p in (app, custom, extra))
+    command('rollback',code)
+    assert initial == user_assets() and existing.read_bytes() == b'previous'
+    print("PASS upgrade and rollback preserve hub, hidden, managed, canonical and custom entries")

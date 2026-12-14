@@ -9,6 +9,7 @@ Popup {
     required property string title
     required property var rows
     property string footer: ""
+    property int initialRow: 0
     property int row: 0
     property int column: 0
     readonly property bool small: parent.width < 560
@@ -44,7 +45,7 @@ Popup {
     onRowsChanged: Qt.callLater(reveal)
     onOpened: {
         panel.forceActiveFocus()
-        move(0)
+        move(initialRow)
     }
 
     contentItem: ColumnLayout {
@@ -97,6 +98,28 @@ Popup {
                         anchors.leftMargin: 14
                         anchors.rightMargin: 7
                         spacing: 8
+                        Item {
+                            visible: !!line.modelData.badge
+                            Layout.preferredWidth: 48
+                            Layout.preferredHeight: 28
+                            Image {
+                                anchors.fill: parent
+                                visible: !!line.modelData.icon
+                                source: visible ? backend.themedIcon(line.modelData.icon,
+                                    line.modelData.installed ? theme.accent : theme.foreground, theme.background) : ""
+                                sourceSize: Qt.size(96,56)
+                                fillMode: Image.PreserveAspectFit
+                            }
+                            Label {
+                                anchors.centerIn: parent
+                                visible: !line.modelData.icon
+                                text: line.modelData.badge || ""
+                                textFormat: Text.PlainText
+                                color: line.modelData.installed ? theme.accent : theme.foreground
+                                font.pixelSize: 16
+                                font.bold: true
+                            }
+                        }
                         Label {
                             Layout.fillWidth: true
                             text: line.modelData.label
@@ -113,7 +136,7 @@ Popup {
                                 required property var modelData
                                 required property int index
                                 readonly property bool chosen: line.current && menu.column === index && !!modelData.run
-                                implicitWidth: actionLabel.implicitWidth + 20
+                                implicitWidth: Math.max(actionLabel.implicitWidth + 20, modelData.minWidth || 0)
                                 implicitHeight: menu.small ? 44 : 34
                                 color: chosen ? theme.accent : mouse.hovered && modelData.run ? theme.colors.selection : "transparent"
                                 Label {
@@ -134,6 +157,10 @@ Popup {
                                     }
                                 }
                             }
+                        }
+                        Item {
+                            visible: !!line.modelData.trailing
+                            Layout.preferredWidth: (line.modelData.trailing || 8) - 8
                         }
                     }
                 }

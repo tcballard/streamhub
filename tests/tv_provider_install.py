@@ -26,7 +26,8 @@ def check(build, sync, all_providers, sdk):
     # Generate the trusted archive locally. Do not unpack a user-supplied installer.
     helper = runpy.run_path(str(ROOT / "bin/tv-provider-apps"))
     data = helper["payload"](build, all_providers=all_providers)
-    with tempfile.TemporaryDirectory() as folder, patch.dict(os.environ, {"HOME": folder}):
+    with tempfile.TemporaryDirectory() as folder, patch.dict(os.environ, {
+            "HOME": folder, "XDG_DATA_HOME": folder+"/.local/share", "XDG_DATA_DIRS": folder+"/system"}):
         home = Path(folder)
         prefix = home / ".local"
         stage = home / "stage"
@@ -99,7 +100,11 @@ def check(build, sync, all_providers, sdk):
         assert os.access(launcher, os.X_OK) and installer["architecture"](launcher) == "aarch64"
         assert os.access(wrapper, os.X_OK) and b'--youtube "$@"' in wrapper.read_bytes()
         entries = sorted((prefix / "share/applications").glob("*.desktop"))
-        assert len(entries) == (12 if all_providers else 2)
+        assert len(entries) == (13 if all_providers else 3)
+        hub = prefix / "share/applications/streamhub.desktop"
+        icon = prefix / "share/icons/hicolor/scalable/apps/streamhub.svg"
+        assert hub.read_bytes() == (ROOT/"share/streamhub.desktop").read_bytes()
+        assert icon.read_bytes() == (ROOT/"share/streamhub.svg").read_bytes()
         subprocess.run(["desktop-file-validate", *entries], check=True)
         expected = [
             "streamhub",
@@ -116,6 +121,7 @@ def check(build, sync, all_providers, sdk):
         with verified(), contextlib.redirect_stdout(io.StringIO()):
             installer["rollback"](SimpleNamespace(id=restore_id))
         assert not wrapper.exists() and not launcher.exists() and all(not entry.exists() for entry in entries)
+        assert not icon.exists()
         detect(base)
         for target, original in programs.items():
             assert (target.stat().st_ino, target.read_bytes()) == original
@@ -146,11 +152,13 @@ def check(build, sync, all_providers, sdk):
                 ticket = capture.getvalue().splitlines()[0].split()[-1]
                 assert ticket.startswith("tv-")
                 assert probes == ["streamhub", "streamhub-wpe", "streamhub-open"]*2
+                assert hub.read_bytes() == (ROOT/"share/streamhub.desktop").read_bytes()
+                assert icon.read_bytes() == (ROOT/"share/streamhub.svg").read_bytes()
                 for target, (_, original) in programs.items():
                     assert target.read_bytes() == original and os.access(target, os.X_OK)
                 detect(expected)
                 installer["rollback"](SimpleNamespace(id=ticket))
-                assert not any(target.exists() for target in (*programs, *entries, wrapper, launcher))
+                assert not any(target.exists() for target in (*programs, *entries, icon, wrapper, launcher))
                 detect(base)
             print("PASS verified ARM64 app probes via QEMU, complete install, dock and full rollback")
 

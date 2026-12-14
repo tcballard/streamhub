@@ -585,6 +585,146 @@ private slots:
         QVERIFY(warnings.isEmpty());
     }
 
+    void appManagerLayouts() {
+        Translator translator(dir.filePath("language"));
+        Theme theme(dir.path());
+        Offline offline;
+        QTemporaryDir profile;
+        QVERIFY(profile.isValid());
+        Backend backend(nullptr, profile.filePath("history.json"), &offline);
+        QQmlApplicationEngine engine;
+        load(engine, backend, theme, translator, false);
+        window->setMinimumSize(QSize(280, 240));
+        auto *menu = window->findChild<QObject *>("servicesModal");
+        QVERIFY(menu);
+        QVERIFY(backend.parseSearchJson(results(5), "fixture"));
+        for (const auto &size : {QSize(1280, 720), QSize(768, 1024), QSize(375, 667), QSize(320, 568), QSize(667, 375)}) {
+            // The window geometry changes synchronously. Qt Quick lays out
+            // the new rail and its pointer targets on the next frame.
+            QSignalSpy frames(window, &QQuickWindow::frameSwapped);
+            window->resize(size);
+            window->update();
+            QTRY_COMPARE(window->size(), size);
+            QTRY_VERIFY(!frames.isEmpty());
+            const auto dimensions = QString::number(size.width()) + "x" + QString::number(size.height());
+            shot("hub-" + dimensions);
+            auto find = [&](const QString &name) { return visualChild(window->contentItem(), name); };
+            const bool compact = window->property("compact").toBool();
+            auto *entry = find(compact ? "compactApps" : "manageApps");
+            QVERIFY(entry && entry->isVisible());
+            if (compact) {
+                QCOMPARE(find("compactNav")->height(), 56);
+                QVERIFY(!find("hubRail")->isVisible());
+                auto *controls = find("caption-compactAction3");
+                QVERIFY(controls && !controls->property("truncated").toBool());
+            } else QCOMPARE(find("hubRail")->width(), 72);
+            const auto point = entry->mapToScene(QPointF(entry->width()/2, entry->height()/2)).toPoint();
+            QVERIFY(QRect(QPoint(), size).contains(point));
+            QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, point);
+            QTRY_VERIFY(menu->property("opened").toBool());
+            QTRY_VERIFY(find("label-toggle-netflix"));
+            const auto *toggle = find("toggle-netflix");
+            QVERIFY(toggle && toggle->height() >= 44);
+            QVERIFY(!find("label-toggle-netflix")->property("truncated").toBool());
+            QVERIFY(!find("label-youtubeLogin")->property("truncated").toBool());
+            if (size.height() >= 560 && size.width() >= 320) {
+                const auto *title = find("title-iplayer");
+                QVERIFY(title && !title->property("truncated").toBool());
+            }
+            shot("apps-" + dimensions);
+            press(Qt::Key_Escape);
+            QTRY_VERIFY(!menu->property("visible").toBool());
+        }
+    }
+
+    void appManagerRoundTrip() {
+        Translator translator(dir.filePath("language"));
+        Theme theme(dir.path());
+        Offline offline;
+        QTemporaryDir profile;
+        QVERIFY(profile.isValid());
+        const auto history = profile.filePath("history.json");
+        Backend backend(nullptr, history, &offline);
+        QQmlApplicationEngine engine;
+        load(engine, backend, theme, translator, false);
+        window->resize(375, 667);
+        QTRY_COMPARE(window->size(), QSize(375, 667));
+        auto find = [this](const QString &name) { return visualChild(window->contentItem(), name); };
+        auto *menu = window->findChild<QObject *>("servicesModal");
+        QVERIFY(menu);
+        auto *finger = QTest::createTouchDevice();
+        const auto touch = [&](const QString &name) {
+            QTRY_VERIFY(find(name) && find(name)->isVisible() && find(name)->isEnabled() &&
+                        find(name)->height() >= 44 && find(name)->width() >= 44);
+            auto *item = find(name);
+            QPoint p = item->mapToScene({item->width()/2, item->height()/2}).toPoint();
+            QVERIFY(QRect(QPoint(), window->size()).contains(p));
+            QTest::touchEvent(window, finger).press(0, p, window);
+            QTest::touchEvent(window, finger).release(0, p, window);
+        };
+        touch("compactApps");
+        QTRY_VERIFY(menu->property("opened").toBool());
+        touch("toggle-netflix");
+        QTRY_VERIFY(backend.providerApps().contains("netflix"));
+        auto *list = find("providerList");
+        QVERIFY(list);
+        QTRY_COMPARE(list->property("currentIndex").toInt(), 1);
+        press(Qt::Key_Return);
+        QTRY_VERIFY(!backend.providerApps().contains("netflix"));
+        QCOMPARE(list->property("currentIndex").toInt(), 1);
+        press(Qt::Key_Down, 2);
+        press(Qt::Key_Return);
+        QTRY_VERIFY(backend.providerApps().contains("disney"));
+        QCOMPARE(list->property("currentIndex").toInt(), 3);
+        touch("youtubeLogin");
+        QTRY_COMPARE(menu->property("page").toString(), "login");
+        shot("app-login");
+        press(Qt::Key_Escape);
+        QTRY_VERIFY(menu->property("opened").toBool());
+        QTRY_COMPARE(menu->property("page").toString(), "apps");
+        touch("newApp");
+        QTRY_COMPARE(menu->property("page").toString(), "add");
+        auto *name = find("customNameField");
+        auto *address = find("customUrlField");
+        QVERIFY(name && address);
+        QVERIFY(name->setProperty("text", QString::fromUtf8("Café & 東京")));
+        press(Qt::Key_Return);
+        QTRY_VERIFY(address->hasActiveFocus());
+        QVERIFY(address->setProperty("text", "invalid address"));
+        press(Qt::Key_Return);
+        QTRY_VERIFY(!menu->property("notice").toString().isEmpty());
+        shot("app-invalid");
+        QVERIFY(address->setProperty("text", "https://media.invalid/library"));
+        touch("addApp");
+        QTRY_COMPARE(menu->property("page").toString(), "apps");
+        QTRY_VERIFY(backend.providerApps().contains("custom-caf"));
+        QCOMPARE(list->property("currentIndex").toInt(), 12);
+        shot("app-custom");
+        press(Qt::Key_Escape);
+        QTRY_VERIFY(!menu->property("visible").toBool());
+        Backend other(nullptr, history, &offline);
+        QVERIFY(other.setProviderApp("twitch", true));
+        QTest::keyClick(window, Qt::Key_Comma, Qt::ControlModifier);
+        QTRY_VERIFY(menu->property("opened").toBool());
+        QTRY_VERIFY(backend.providerApps().contains("twitch"));
+        QTRY_COMPARE(list->property("currentIndex").toInt(), 12);
+        press(Qt::Key_End);
+        press(Qt::Key_Return);
+        QTRY_VERIFY(!backend.providerApps().contains("custom-caf"));
+        QCOMPARE(backend.allServices().size(), 13);
+        press(Qt::Key_Return);
+        QTRY_VERIFY(backend.providerApps().contains("custom-caf"));
+        touch("options-custom-caf");
+        QTRY_COMPARE(menu->property("page").toString(), "detail");
+        press(Qt::Key_Return);
+        QTRY_VERIFY(menu->property("confirm").toBool());
+        QCOMPARE(backend.allServices().size(), 13);
+        press(Qt::Key_Return);
+        QTRY_COMPARE(backend.allServices().size(), 12);
+        QVERIFY(!backend.providerApps().contains("custom-caf"));
+        QCOMPARE(offline.playerRequests, 0);
+    }
+
     void browse() {
         Translator translator(dir.filePath("language"));
         Theme theme(dir.path());
@@ -634,9 +774,15 @@ private slots:
         press(Qt::Key_Down);
         press(Qt::Key_Right);
         press(Qt::Key_Return);
+        QTRY_VERIFY(backend.providerApps().contains("netflix"));
+        QCOMPARE(backend.services().size(), n);
+        shot("app-enabled");
+        press(Qt::Key_Return);
+        QTRY_VERIFY(!backend.providerApps().contains("netflix"));
         QTRY_COMPARE(backend.services().size(), n - 1);
         press(Qt::Key_Return);
         QTRY_COMPARE(backend.services().size(), n);
+        QVERIFY(backend.providerApps().contains("netflix"));
         press(Qt::Key_Down, 20);
         QCOMPARE(services->property("row").toInt(), backend.allServices().size()+1);
         shot("services-bottom");
@@ -746,6 +892,12 @@ private slots:
             Backend reopened(nullptr, history, &offline);
             QCOMPARE(reopened.services().last().toMap()["name"].toString(), title);
         }
+        press(Qt::Key_Escape);
+        QTRY_VERIFY(!menu->property("visible").toBool());
+        press(Qt::Key_Return);
+        QTRY_VERIFY(menu->property("opened").toBool());
+        QCOMPARE(menu->property("row").toInt(), n);
+        QCOMPARE(menu->property("column").toInt(), 0);
         press(Qt::Key_Right, 2);
         press(Qt::Key_Return);
         QVERIFY(!menu->property("confirmId").toString().isEmpty());

@@ -36,8 +36,8 @@ public:
                 process.terminate();
                 return;
             }
-            process.write(active.url + '\n');
-            process.closeWriteChannel();
+            if (!active.url.isEmpty()) process.write(active.url + '\n');
+            if (!active.dedicated()) process.closeWriteChannel();
         });
         QObject::connect(&process, &QProcess::errorOccurred, &process, [this](QProcess::ProcessError error) {
             if (error == QProcess::FailedToStart) finished(true);
@@ -60,14 +60,20 @@ public:
     }
 
     // Returning through the compositor can leave a browser in the background.
-    // Preserve its page until an explicit service selection, but allow that
-    // selection to reopen it. Repeated Select before focus returns is ignored.
+    // Select should raise the same dedicated page. Only generic (URL)
+    // sessions need to reopen. Ignore repeats until focus returns.
     void parentActivated() {
         if (process.state() == QProcess::Running && !stopping) allowReopen = true;
     }
 
     void open(const QString &program, const QStringList &args, const QByteArray &url, Done done) {
-        if (!stopping && !allowReopen && active.url == url && active.args == args && active.program == program) return;
+        if (!stopping && active.url == url && active.args == args && active.program == program) {
+            if (!allowReopen) return;
+            if (active.dedicated() && process.state() == QProcess::Running && process.write("A", 1) == 1) {
+                allowReopen = false;
+                return;
+            }
+        }
         pending = Request{program, args, url, std::move(done)};
         if (process.state() == QProcess::NotRunning) start();
         else stop();
@@ -84,6 +90,7 @@ private:
         QStringList args;
         QByteArray url;
         Done done;
+        bool dedicated() const { return url.isEmpty() && args.contains("--provider"); }
     };
     Request active;
     std::optional<Request> pending;
@@ -96,7 +103,12 @@ private:
         allowReopen = false;
         active = std::move(*pending);
         pending.reset();
-        process.start(active.program, active.args + QStringList{"--url-stdin"});
+        // Dedicated providers read their endpoint privately by ID. Only
+        // the original generic helper accepts a URL over its input pipe.
+        auto args = active.args;
+        if (!active.url.isEmpty()) args << "--url-stdin";
+        if (active.dedicated()) args << "--activate-stdin";
+        process.start(active.program, args);
     }
 
     void stop() {
