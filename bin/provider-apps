@@ -1,11 +1,16 @@
-#!/usr/bin/env python3
+#!/usr/bin/python3 -IB
 """Stage, install and roll back StreamHub provider entry points, per user."""
 import argparse
+from contextlib import contextmanager
+import fcntl
 from hashlib import sha256
 import json
 import os
 from pathlib import Path
 import platform
+import pwd
+import re
+import shutil
 import stat
 import subprocess as sp
 import sys
@@ -51,6 +56,9 @@ ALLOWED = {*FILES, *CODECS, *(name for provider in OPTIONAL for name in assets(p
 HERE = Path(__file__).resolve().parent
 PREFIX = Path.home()/".local"
 STORE = PREFIX/"state/streamhub-providers"
+ARM_WRAPPER = b'#!/bin/sh\nexec "${0%/*}/streamhub" --youtube "$@"\n'
+TICKET = re.compile(r"(?:update|tv)-[a-z0-9_]{8}")
+UNSET = object()
 
 
 def require(condition, why):
@@ -67,20 +75,37 @@ def snapshot(path):
 
 
 def architecture(path):
-    data = path.read_bytes()[:20]
+    with path.open("rb") as source:
+        data = source.read(20)
     require(data[:6] == b"\x7fELF\x02\x01", f"Invalid binary {path.name}")
     machine = {62: "x86_64", 183: "aarch64"}.get(int.from_bytes(data[18:20], "little"))
     require(machine, f"Unsupported architecture for {path.name}")
     return machine
 
 
-def write(path, value, mode=0o600):
+def sync_directory(path):
+    fd = os.open(path, os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def write(path, value, mode=0o600, *, durable=False, previous=UNSET):
     path.parent.mkdir(mode=0o755, parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=path.parent) as work:
         new = Path(work)/"new"
-        new.write_bytes(value)
-        new.chmod(mode)
+        with new.open("xb") as stream:
+            stream.write(value)
+            stream.flush()
+            os.fchmod(stream.fileno(), mode)
+            if durable:
+                os.fsync(stream.fileno())
+        if previous is not UNSET:
+            require(snapshot(path) == previous, f"Concurrent edit to {path.name}")
         new.replace(path)
+        if durable:
+            sync_directory(path.parent)
 
 
 def shortcut(provider):
@@ -157,8 +182,8 @@ def stage(args):
         for name in FILES:
             if name.startswith("bin/"):
                 if name == "bin/streamhub-youtube" and arch == "aarch64":
-                    # Reuse the ARM binary from the paired Orchard update.
-                    payload = b'#!/bin/sh\nexec "${0%/*}/streamhub" --youtube "$@"\n'
+                    # The hub already contains the ARM YouTube player.
+                    payload = ARM_WRAPPER
                 else:
                     payload = (src/Path(name).name).read_bytes()
                 mode = 0o755
@@ -185,6 +210,123 @@ def stage(args):
     print("Staged", arch, "provider package in", dest)
 
 
+def check_tv(machine, compatible, model, device, mounts):
+    """Use the board and the current root mount, never an IP or a fixed NBD number."""
+    require(machine == "aarch64" and b"apple,j42d" in compatible.split(b"\0")
+            and model.rstrip(b"\0") == b"Apple TV HD", "Expected an Apple TV HD running Omarchy")
+    number = f"{os.major(device)}:{os.minor(device)}"
+    roots, disks = [], []
+    for line in mounts.splitlines():
+        fields, _, source = line.partition(" - ")
+        fields, source = fields.split(), source.split()
+        if len(fields) < 6 or len(source) < 3:
+            continue
+        if fields[4] == "/":
+            roots.append(fields[2] == number and fields[3] == "/" and "rw" in fields[5].split(",")
+                         and "rw" in source[2].split(",") and source[0] == "ext4"
+                         and bool(re.fullmatch(r"/dev/nbd[0-9]+p[1-9][0-9]*", source[1])))
+        elif fields[4] == "/dev/usb-ffs/disk":
+            disks.append(source[:2] == ["functionfs", "disk"])
+    require(roots == [True] and disks == [True], "A writable Orchard USB root is required")
+
+
+def orchard_root():
+    uid = os.getuid()
+    require(uid == os.geteuid() != 0 and PREFIX.parent == Path(pwd.getpwuid(uid).pw_dir),
+            "Use the TV desktop account and its own home without sudo")
+    device = Path("/").stat().st_dev
+    try:
+        check_tv(platform.machine(), Path("/proc/device-tree/compatible").read_bytes(),
+                 Path("/proc/device-tree/model").read_bytes(), device,
+                 Path("/proc/self/mountinfo").read_text())
+    except OSError:
+        raise RuntimeError("Cannot verify the Orchard Apple TV HD") from None
+    return device
+
+
+def safe_paths(paths, device):
+    """Check every existing component before creating directories or following a path."""
+    home = PREFIX.parent
+    require(home.is_absolute() and home.resolve(strict=True) == home, "Unexpected home directory")
+    directories = {home}
+    for path in paths:
+        require(path.is_relative_to(home) and ".." not in path.parts, "Unexpected destination")
+        directories.update(p for p in path.parents if p.is_relative_to(home))
+    for path in sorted(directories | set(paths), key=lambda p: len(p.parts)):
+        try:
+            info = path.lstat()
+        except FileNotFoundError:
+            continue
+        valid = (stat.S_ISDIR(info.st_mode) if path in directories
+                 else stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and not info.st_mode & 0o7000)
+        require(valid and info.st_dev == device and info.st_uid == os.getuid()
+                and not info.st_mode & 0o022, "Unsafe installation or backup path")
+
+
+@contextmanager
+def transaction(tv, *, check=False, targets=()):
+    device = orchard_root() if tv else PREFIX.parent.stat().st_dev
+    # The directory lock requires no writes for a check or an already installed package.
+    safe_paths([STORE/"history.json", *targets], device)
+    guard = os.open(PREFIX.parent, os.O_DIRECTORY | os.O_NOFOLLOW)
+    shared = None
+    try:
+        fcntl.flock(guard, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        if tv:
+            # Serialize with older paired and independent binary updaters, if present.
+            path = STORE.parent/"streamhub-rollbacks/lock"
+            safe_paths([path], device)
+            if not check:
+                path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            if path.exists() or not check:
+                shared = os.open(path, os.O_NOFOLLOW | os.O_RDONLY | (0 if check else os.O_CREAT), 0o600)
+                fcntl.flock(shared, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        yield device
+    finally:
+        if shared is not None:
+            os.close(shared)
+        os.close(guard)
+
+
+def tv_runtime():
+    """Probe only the verified release's early, non-GUI command paths, with eager linking."""
+    programs = (("streamhub", ["--help"], 0, b"--youtube"),
+                ("streamhub-wpe", ["--list-providers"], 0, b"iplayer\torg.omarchy.streamhub-iplayer\t"),
+                ("streamhub-open", [], 2, b"Usage: streamhub-open --youtube"))
+    env = dict(PATH="/usr/bin:/bin", HOME="/nonexistent", LC_ALL="C", LD_BIND_NOW="1")
+    for name, args, status, marker in programs:
+        try:
+            result = sp.run([HERE/"bin"/name, *args], env=env, stdin=sp.DEVNULL,
+                            stdout=sp.PIPE, stderr=sp.STDOUT, timeout=20)
+        except (OSError, sp.TimeoutExpired):
+            raise RuntimeError(f"Could not start the staged {name} runtime check") from None
+        require(result.returncode == status and marker in result.stdout,
+                f"Incompatible {name} build or runtime libraries")
+
+
+def history():
+    path = STORE/"history.json"
+    if not path.exists():
+        return [], False
+    data = json.loads(path.read_text())
+    require(isinstance(data, dict) and set(data) == {"updates", "pending"}
+            and isinstance(data["pending"], bool) and isinstance(data["updates"], list)
+            and all(isinstance(t, str) and TICKET.fullmatch(t) for t in data["updates"])
+            and len(set(data["updates"])) == len(data["updates"])
+            and (data["updates"] or not data["pending"]), "Invalid installation history")
+    return data["updates"], data["pending"]
+
+
+def record(ids, *, pending=False):
+    write(STORE/"history.json", json.dumps(dict(updates=ids, pending=pending)).encode(), durable=True)
+
+
+def verified_bytes(path, info):
+    data = path.read_bytes()
+    require(sha256(data).hexdigest() == info["digest"], f"Changed during update, preserving {path.name}")
+    return data
+
+
 def restore(plan, folder, names):
     for name in reversed(names):
         info = plan[name]
@@ -192,8 +334,10 @@ def restore(plan, folder, names):
         require(snapshot(path) == info["new"], f"Changed since installation, preserving {name}")
         if info["old"] is None:
             path.unlink()
+            sync_directory(path.parent)
         else:
-            write(path, (folder/name).read_bytes(), info["old"]["mode"])
+            write(path, verified_bytes(folder/name, info["old"]), info["old"]["mode"],
+                  durable=True, previous=info["new"])
         require(snapshot(path) == info["old"], f"Restore failed for {name}")
 
 
@@ -221,14 +365,23 @@ def require_closed_players():
 
 
 def install(args):
-    data = json.loads((HERE/"manifest.json").read_text())
+    def package_file(name):
+        path = HERE/name
+        require(path.resolve() == path and path.is_file(), f"Expected a regular package file, {name}")
+        return path
+
+    data = json.loads(package_file("manifest.json").read_text())
     require(data["arch"] == platform.machine(), "Package does not match this machine")
-    require(architecture(HERE/"bin/streamhub") == data["arch"], "Inconsistent architecture")
-    require(architecture(HERE/"bin/streamhub-open") == data["arch"], "Inconsistent launcher architecture")
-    if platform.machine() == "aarch64":
-        require(args.launchers_only, "Use the paired Orchard binary update first, then install --launchers-only")
+    arm = data["arch"] == "aarch64"
+    full_tv = getattr(args, "orchard_tv", False)
+    check = getattr(args, "check", False)
+    require(not full_tv or (arm and not args.launchers_only), "Use --orchard-tv only on the Apple TV HD")
+    require(not arm or full_tv or args.launchers_only, "Choose --orchard-tv or --launchers-only for ARM")
+    require(isinstance(data["files"], dict), "Invalid provider manifest")
     members = set(data["files"])
     require(set(FILES) <= members <= ALLOWED, "Unexpected provider package contents")
+    for name in members:
+        package_file(name)
     if members.intersection(CODECS):
         require(data["arch"] == "x86_64" and set(CODECS) <= members, "Invalid codec package")
         check_plugin_directory(HERE)
@@ -236,45 +389,98 @@ def install(args):
     for provider in OPTIONAL:
         pair = set(assets(provider))
         require(not members.intersection(pair) or pair <= members, "Incomplete launcher")
+    programs = [*BASE, "bin/streamhub-open"]
+    if not arm:
+        programs.append("bin/streamhub-youtube")
+    for name in programs:
+        require(architecture(HERE/name) == data["arch"], f"Inconsistent architecture for {name}")
+    if arm:
+        require((HERE/"bin/streamhub-youtube").read_bytes() == ARM_WRAPPER, "Unexpected YouTube wrapper")
+    with transaction(arm, check=check, targets=[PREFIX/n for n in members]):
+        install_files(data, args.launchers_only, full_tv, check)
+
+
+def install_files(data, launchers_only, full_tv, check):
+    updates, pending = history()
+    if pending:
+        raise RuntimeError(f"Interrupted update. Roll back {updates[-1]} first")
     plan = {}
     for name in data["files"]:
         new, old = snapshot(HERE/name), snapshot(PREFIX/name)
         require(new and new == data["files"][name], f"Package verification failed for {name}")
-        if args.launchers_only and name in BASE:
+        if name.startswith("bin/"):
+            require(new["mode"] == 0o755, f"Expected an executable program for {name}")
+        if launchers_only and name in BASE:
             require(old and old["digest"] == new["digest"] and old["mode"] & 0o100,
                     f"Existing {name} does not match the target build")
         elif new != old:
             plan[name] = dict(old=old, new=new)
+    if full_tv:
+        tv_runtime()
     if not plan:
         print("Already installed and verified")
         return
     require_closed_players()
+    if full_tv:
+        need = sum((HERE/n).stat().st_size + ((PREFIX/n).stat().st_size if v["old"] else 0)
+                   for n, v in plan.items())
+        require(shutil.disk_usage(PREFIX.parent).free >= need + 32*1024*1024, "Insufficient space on the TV")
+    if check:
+        print("Verified package and target. Files to change", len(plan))
+        return
     STORE.mkdir(mode=0o700, parents=True, exist_ok=True)
-    backup = Path(tempfile.mkdtemp(prefix="update-", dir=STORE))
+    backup = Path(tempfile.mkdtemp(prefix="tv-" if full_tv else "update-", dir=STORE))
     for name, info in plan.items():
         if info["old"]:
-            write(backup/name, (PREFIX/name).read_bytes(), info["old"]["mode"])
+            write(backup/name, verified_bytes(PREFIX/name, info["old"]), info["old"]["mode"], durable=True)
             require(snapshot(backup/name) == info["old"], f"Backup mismatch for {name}")
-    write(backup/"plan.json", json.dumps(plan, indent=2).encode())
+    write(backup/"plan.json", json.dumps(plan, indent=2).encode(), durable=True)
+    for directory in sorted((p for p in backup.rglob("*") if p.is_dir()), key=lambda p: -len(p.parts)):
+        sync_directory(directory)
+    sync_directory(backup)
     print("Rollback ID", backup.name, flush=True)
-    applied = []
+    active = updates + [backup.name]
+    record(active, pending=True)
+    attempted = []
     try:
         for name, info in plan.items():
             dest = PREFIX/name
-            require(snapshot(dest) == info["old"], f"Concurrent edit to {name}")
-            write(dest, (HERE/name).read_bytes(), info["new"]["mode"])
-            applied.append(name)
+            data = verified_bytes(HERE/name, info["new"])
+            attempted.append(name)
+            write(dest, data, info["new"]["mode"], durable=True, previous=info["old"])
             require(snapshot(dest) == info["new"], f"Verification failed for {name}")
+        record(active)
     except BaseException:
-        restore(plan, backup, applied)
+        # An interrupt or fsync error can land after rename, before write returns.
+        # Reverse only our exact output and leave the ticket pending on a conflict.
+        replaced = [n for n in attempted if snapshot(PREFIX/n) == plan[n]["new"]]
+        restore(plan, backup, replaced)
+        if all(snapshot(PREFIX/n) == item["old"] for n, item in plan.items()):
+            record(updates)
         raise
-    print("Installed and verified", len(applied), "files")
+    print("Installed and verified", len(attempted), "files")
 
 
 def rollback(args):
-    require(Path(args.id).name == args.id and args.id.startswith("update-"), "Invalid rollback ID")
-    folder = STORE/args.id
+    require(TICKET.fullmatch(args.id), "Invalid rollback ID")
+    full_tv = args.id.startswith("tv-")
+    arm = platform.machine() == "aarch64"
+    require(not full_tv or arm, "A TV rollback needs the original Apple TV HD")
+    with transaction(arm) as device:
+        rollback_files(args.id, device, arm, full_tv)
+
+
+def rollback_files(ticket, device, arm, full_tv):
+    updates, pending = history()
+    if updates and updates[-1] != ticket:
+        raise RuntimeError(f"Roll back the newest update first, {updates[-1]}")
+    folder = STORE/ticket
+    safe_paths([folder/"plan.json"], device)
     plan = json.loads((folder/"plan.json").read_text())
+    require(isinstance(plan, dict) and plan and set(plan) <= ALLOWED, "Invalid rollback plan")
+    require(not arm or (not set(plan).intersection(CODECS) and (full_tv or not set(plan).intersection(BASE))),
+            "Unexpected TV rollback scope")
+    safe_paths([base/name for base in (PREFIX, folder) for name in plan], device)
     if set(plan).intersection(CODECS):
         check_plugin_directory(PREFIX, rollback=True)
     names = []
@@ -289,8 +495,15 @@ def rollback(args):
         require(state == info["new"], f"Changed since installation, preserving {name}")
         names.append(name)
     if names:
+        # A completed TV rollback must never remove a later, matching installation.
+        # Older desktop and launchers-only plans predate the history file.
+        require(not full_tv or updates, "This TV update is no longer active")
         require_closed_players()
+        if updates and not pending:
+            record(updates, pending=True)
         restore(plan, folder, names)
+    if updates:
+        record(updates[:-1])
     print("Restored and verified", len(names), "files")
 
 
@@ -307,7 +520,10 @@ def main():
     make.add_argument("--gst-packages", type=Path, help="directory of signed matching Arch packages for WPE")
     make.set_defaults(func=stage)
     apply = cmd.add_parser("install", help="run the staged copy")
-    apply.add_argument("--launchers-only", action="store_true", help="require matching preinstalled hub and WPE")
+    target = apply.add_mutually_exclusive_group()
+    target.add_argument("--launchers-only", action="store_true", help="require matching preinstalled hub and WPE")
+    target.add_argument("--orchard-tv", action="store_true", help="install players and launchers on a USB-rooted Apple TV HD")
+    apply.add_argument("--check", action="store_true", help="verify the package and target without installing")
     apply.set_defaults(func=install)
     undo = cmd.add_parser("rollback")
     undo.add_argument("id")
@@ -315,7 +531,7 @@ def main():
     args = cli.parse_args()
     try:
         args.func(args)
-    except (OSError, ValueError, RuntimeError, KeyError, sp.SubprocessError) as err:
+    except (OSError, ValueError, RuntimeError, KeyError, TypeError, sp.SubprocessError) as err:
         sys.exit(str(err))
 
 

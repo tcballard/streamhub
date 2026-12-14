@@ -31,7 +31,7 @@ jobs:
           pacman -S --noconfirm --needed \
             base-devel cmake ninja dbus glib2 libsecret mpv openssl opus sqlite \
             qt6-base qt6-declarative qt6-svg qt6-wayland qt6-webengine \
-            gstreamer wayland wayland-protocols wpewebkit ttf-dejavu
+            gstreamer wayland wayland-protocols wpewebkit ttf-dejavu python desktop-file-utils
 
       - name: Set up a user and a locale like a desktop's
         # Root can read any file, so tests about unreadable ones need an ordinary user, with a second group for tests that change a file's group; and the container generates no locale.
@@ -48,3 +48,6 @@ jobs:
 
       - name: Test
         run: su tester -c 'LANG=en_US.UTF-8 dbus-run-session -- bin/test'
+
+      - name: Check provider installation and Orchard rollback in temporary homes
+        run: su tester -c 'umask 077 && python3 -IB tests/orchard_install.py && python3 -IB tests/provider_install.py build/dev'

@@ -76,7 +76,7 @@ Use the dependencies in the [project README](../README.md). Building both shortc
 
 To add extra app entries, append `--also netflix --also plex` to the stage command, or `--all-providers` for the complete set. Use `--also` with any of `netflix`, `prime`, `disney`, `max`, `appletv`, `twitch`, `paramount`, `itvx`, `plex` and `jellyfin`. These shortcuts start no background processes. Jellyfin uses the existing local service address. Installation is additive. Roll back an optional group to remove it.
 
-Close running StreamHub apps first. Keep the printed update ID. Repeating an unchanged installation verifies the files and creates no new backup. Rollback checks the backups and current files before changing anything. It refuses to overwrite subsequent edits. Run the following from the project checkout, substituting your ID.
+Close running StreamHub apps first. Keep the printed update ID. Repeating an unchanged installation verifies the files and creates no new backup. Rollback checks the backups and current files before changing anything. Restore updates newest first so later shortcuts keep their shared launcher. If interrupted, use the printed ID before installing again. Rollback preserves later edits. Run the following from the project checkout, substituting your ID.
 
 ```bash
 bin/provider-apps rollback UPDATE_ID
@@ -111,6 +111,46 @@ Prefer matching distribution packages for GStreamer, including `gst-plugins-good
 The staging tool checks package versions, hashes and signatures before extracting eight plugin files. WPE checks the GStreamer runtime version at launch, respects existing plugin path overrides and uses a separate registry. Recheck playback after system upgrades. Build this fallback again for the matching version or use the updated system plugins. ARM packages always use the target distribution's plugins.
 
 ## Orchard and TV deployment
+
+### Standalone Apple TV HD install
+
+Use this path for a personal or shared **Apple TV HD running Omarchy Linux from an Orchard USB root**. It installs the two players and the provider shortcuts as the desktop user. It needs no private Orchard repository, remote pairing, fixed IP address or administrator identity. It leaves the remote, Siri daemon, shell settings, profiles and existing combined hub shortcut alone. On a new installation the launcher shows the selected providers. Run `streamhub` for the combined view.
+
+Build against a matching j42d SDK as described in the [README](../README.md#build-test--install). Use the AArch64 cross-compiler, matching Qt 6 host tools, pkg-config, make, wayland-scanner and Wayland protocols. Use a trusted SDK or extract one from an offline image. From the repository root on the build machine, run
+
+```bash
+(
+  set -eu
+  umask 077
+  bin/build arm
+  out=$(mktemp -d)
+  bin/provider-apps stage --build build/arm --out "$out/providers"
+  (cd "$out/providers" && sha256sum --check --quiet SHA256SUMS)
+  tar -C "$out" -czf "$out/streamhub-tv.tar.gz" providers
+  sha256sum "$out/streamhub-tv.tar.gz"
+)
+```
+
+Add `--also jellyfin` or `--all-providers` to the stage command if wanted. The default includes YouTube and BBC iPlayer. The TV needs its own Qt Quick, Wayland, mpv, WPE WebKit 2.0 and GStreamer packages. Provider availability still depends on the service, account, region and installed codecs. The graphical session must include `~/.local/bin` on its command search path.
+
+**Keep the live disk server and USB cable connected.** Identify the TV independently of its address. Use its local desktop or an already verified host key. Transfer only the archive to a new private directory on the verified TV using a trusted connection. Compare the archive's SHA256 digest against the build machine before extracting. A phone may present the same USB address. Stop on any mismatch.
+
+As the TV desktop user, close StreamHub and WPE. In the directory containing the verified archive, preserve the staged file modes. The check runs the three trusted programs with eager library binding, using their early help, provider-list and usage commands. It checks the account, board, root mount, USB disk, package and space before installation. It does not launch a graphical session or alter application files.
+
+```bash
+(
+  set -eu
+  test ! -e providers
+  tar --no-same-owner --same-permissions -xzf streamhub-tv.tar.gz
+  cd providers
+  sha256sum --check --quiet SHA256SUMS
+  ./provider-apps install --orchard-tv --check
+)
+```
+
+After the check succeeds, run `./providers/provider-apps install --orchard-tv` from the directory containing the archive. Keep the printed `tv-` rollback ID and the installer. Use `command -v streamhub-open` in the desktop session to confirm the new launcher is selected. Open each icon and check the TV picture, playback and return to the dock. Library checks alone cannot establish rendering or media support.
+
+To undo the installation, close the players and run `./providers/provider-apps rollback TV_ID` on the same verified USB-backed TV. Replace `TV_ID` with the complete ID, including `tv-`. The ID selects the hardware checks. Restore updates newest first. If interrupted, use the printed ID before installing again. The recovery files live under `~/.local/state/streamhub-providers`. Preserve them and any later edits. The standalone path needs just one ID per changed package. Use the following workstation-specific alternatives only for installations already managed that way.
 
 ### Independent controllers
 
@@ -191,12 +231,14 @@ cd ../orchard-dev
 
 ## Check an ARM bundle offline
 
-After the ARM build, these checks exercise the real archive, the launchers-only installer, Sync detection and rollback in a temporary home. The installer test supplies the architecture value locally, checks actual ELF headers and never calls SSH. It needs the sibling Orchard Sync source. The dock suite also requires the Omarchy shell checkout described in its test header. It exercises keyboard navigation on the generated base and Today layouts. The paired deployment tests use mock guest probes.
+Run `python3 -IB tests/orchard_install.py` for offline storage, package and recovery checks. These use synthetic board information and a temporary home. They need no SDK or other checkout.
+
+After the ARM build, the following optional integration checks exercise a real archive, both installer modes, Sync detection and rollback. The installer simulates the board and root and runs the three ARM programs through QEMU with the supplied SDK. Omit `--sdk` from the installer test for only the launchers mode. It uses the sibling Orchard Sync source and never calls SSH. The dock suite also needs the shell checkout described in its test header. The paired deployment tests use mock guest probes.
 
 ```bash
 cd ~/Projects/omarchy-streaming
 python3 -IB tests/activation.py build/arm --sdk "${ORCHARD_SDK:-$HOME/.cache/orchard/sdk/j42d}"
-python3 -IB tests/tv_provider_install.py --build build/arm --sync ../orchard-sync
+python3 -IB tests/tv_provider_install.py --build build/arm --sync ../orchard-sync --sdk "${ORCHARD_SDK:-$HOME/.cache/orchard/sdk/j42d}"
 python3 -IB ../orchard-sync/tests/test_dock.py
 (cd ../omarchy-tv-remote && tests/run-offline && tests/run-native all)
 (cd ../orchard-dev && ./test-streamhub-tv && ./test-streamhub-remote-release)

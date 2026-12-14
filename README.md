@@ -57,6 +57,8 @@ Use `--stats` or F8 during playback. `STREAMHUB_STATS=1` additionally writes num
 
 ## Omarchy TV
 
+On an Apple TV HD running Omarchy from an Orchard USB disk, the [standalone TV installer](docs/provider-apps.md#standalone-apple-tv-hd-install) can check the runtime, install both players and add separate provider icons. It works without a private Orchard workstation setup. Keep the disk server connected. The [Omarchy TV Remote](https://github.com/tcballard/omarchy-tv-remote) installs separately on a phone, tablet or computer.
+
 [Omarchy TV Remote](https://github.com/tcballard/omarchy-tv-remote) provides a single controller for phones, tablets, laptops and desktops running Omarchy Linux. Each pairs independently. Use the [shared plugin and TV setup guide](https://github.com/tcballard/omarchy-tv-remote#pair-a-tv) for touch gestures, remote search and playback controls.
 
 Use `streamhub --tv` for directional controls. Move Up from the categories or the first service in the sidebar to show the on-screen keyboard. Left and right wrap within a row. Choose ↵ to submit. Menu dismisses the keyboard. The sidebar also reaches Control Center, services and remote help. Swipe left or right during playback to seek five seconds. A canceled timed test returns a failure code so TV Check discards any remaining samples. A normal TV launch activates the existing player over the session bus. `--resume-latest` can resume a partially watched YouTube item. With `OMARCHY_FORM_FACTOR=tv`, the shell receives only its title and progress in a private state file. Video playback keeps the display awake while the visible player advances. A 12-second stall releases the hold.

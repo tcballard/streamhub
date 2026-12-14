@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Check the ARM provider archive with Orchard Sync in a scratch home.
+"""Check an ARM archive against Orchard Sync in a scratch home.
 
-No connection, host verification, privileged command or target execution. The
-only simulated system property is platform.machine() inside the local installer.
+Simulate the architecture and USB board check locally. With --sdk, also run the
+staged ARM entry points via QEMU. No SSH, real home or running TV is involved.
 """
 
 import argparse
@@ -22,7 +22,7 @@ from unittest.mock import patch
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def check(build, sync, all_providers):
+def check(build, sync, all_providers, sdk):
     # Generate the trusted archive locally. Do not unpack a user-supplied installer.
     helper = runpy.run_path(str(ROOT / "bin/tv-provider-apps"))
     data = helper["payload"](build, all_providers=all_providers)
@@ -60,9 +60,15 @@ def check(build, sync, all_providers):
             configure(custom, defaults, [])
             assert custom["dock"] == ["custom-app", "streamhub"]
 
+        @contextlib.contextmanager
+        def verified():
+            with patch("platform.machine", return_value="aarch64"), patch.dict(
+                    installer["install"].__globals__, orchard_root=lambda: home.stat().st_dev):
+                yield
+
         def apply():
             capture = io.StringIO()
-            with patch("platform.machine", return_value="aarch64"), contextlib.redirect_stdout(capture):
+            with verified(), contextlib.redirect_stdout(capture):
                 installer["install"](SimpleNamespace(launchers_only=True))
             return capture.getvalue()
 
@@ -107,7 +113,7 @@ def check(build, sync, all_providers):
         detect(base)
         launcher.chmod(0o755)
         detect(expected)
-        with contextlib.redirect_stdout(io.StringIO()):
+        with verified(), contextlib.redirect_stdout(io.StringIO()):
             installer["rollback"](SimpleNamespace(id=restore_id))
         assert not wrapper.exists() and not launcher.exists() and all(not entry.exists() for entry in entries)
         detect(base)
@@ -116,14 +122,47 @@ def check(build, sync, all_providers):
         print(
             "PASS", len(entries), "ARM entries, build guard, unchanged core, Sync dock, repeat and rollback"
         )
+        if sdk:
+            run = subprocess.run
+            probes = []
+
+            def emulate(argv, **kwargs):
+                assert argv[0].parent == stage/"bin"
+                probes.append(argv[0].name)
+                kwargs["env"]["QEMU_CPU"] = "cortex-a57"
+                return run(["qemu-aarch64-static", "-L", sdk, *argv], **kwargs)
+
+            # Start from a genuinely empty installation this time.
+            for target in programs:
+                target.unlink()
+            options = SimpleNamespace(orchard_tv=True, launchers_only=False, check=True)
+            with verified(), patch("subprocess.run", emulate):
+                installer["install"](options)
+                assert not any(target.exists() for target in programs)
+                options.check = False
+                capture = io.StringIO()
+                with contextlib.redirect_stdout(capture):
+                    installer["install"](options)
+                ticket = capture.getvalue().splitlines()[0].split()[-1]
+                assert ticket.startswith("tv-")
+                assert probes == ["streamhub", "streamhub-wpe", "streamhub-open"]*2
+                for target, (_, original) in programs.items():
+                    assert target.read_bytes() == original and os.access(target, os.X_OK)
+                detect(expected)
+                installer["rollback"](SimpleNamespace(id=ticket))
+                assert not any(target.exists() for target in (*programs, *entries, wrapper, launcher))
+                detect(base)
+            print("PASS verified ARM64 app probes via QEMU, complete install, dock and full rollback")
 
 
 if __name__ == "__main__":
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("--build", type=Path, default=ROOT / "build/arm")
     cli.add_argument("--sync", type=Path, default=ROOT.parent / "orchard-sync")
+    cli.add_argument("--sdk", type=Path, help="also run the complete installer with this j42d sysroot and QEMU")
     args = cli.parse_args()
     if not __debug__:
         cli.error("Enable assertions")
     for complete in (False, True):
-        check(args.build.resolve(strict=True), args.sync.resolve(strict=True), complete)
+        check(args.build.resolve(strict=True), args.sync.resolve(strict=True), complete,
+              args.sdk.resolve(strict=True) if args.sdk else None)
