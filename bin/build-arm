@@ -5,4 +5,11 @@ export PKG_CONFIG_SYSROOT_DIR="${ORCHARD_SDK:-$HOME/.cache/orchard/sdk/j42d}"
 export PKG_CONFIG_LIBDIR="$PKG_CONFIG_SYSROOT_DIR/usr/lib/pkgconfig:$PKG_CONFIG_SYSROOT_DIR/usr/share/pkgconfig"
 pkg-config --exists --print-errors opus Qt6QuickControls2 Qt6DBus Qt6Svg mpv sqlite3 openssl libsecret-1 gio-2.0 wpe-webkit-2.0 wpe-platform-2.0
 mkdir -p build/arm
+# Qt RCC embeds each checkout's file times. A clean revision has one release
+# time even across shallow clones. Keep normal timestamps for local QML edits.
+if [[ -z ${SOURCE_DATE_EPOCH:-} && -e .git ]] && command -v git >/dev/null &&
+        git diff --quiet HEAD -- src share; then
+    SOURCE_DATE_EPOCH=$(git show -s --format=%ct HEAD)
+    export SOURCE_DATE_EPOCH
+fi
 exec make -f bin/arm.mk -j"${BUILD_JOBS:-8}" all smoke

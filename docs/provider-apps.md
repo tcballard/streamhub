@@ -116,17 +116,18 @@ The staging tool checks package versions, hashes and signatures before extractin
 
 Use this path for a personal or shared **Apple TV HD running Omarchy Linux from an Orchard USB root**. It installs the two players and the provider shortcuts as the desktop user. It needs no private Orchard repository, remote pairing, fixed IP address or administrator identity. It leaves the remote, Siri daemon, shell settings, profiles and existing combined hub shortcut alone. On a new installation the launcher shows the selected providers. Run `streamhub` for the combined view.
 
-Build against a matching j42d SDK as described in the [README](../README.md#build-test--install). Use the AArch64 cross-compiler, matching Qt 6 host tools, pkg-config, make, wayland-scanner and Wayland protocols. Use a trusted SDK or extract one from an offline image. From the repository root on the build machine, run
+Build against a matching j42d SDK as described in the [README](../README.md#build-test--install). Use the AArch64 cross-compiler, matching Qt 6 host tools, pkg-config, make, wayland-scanner and Wayland protocols. Use a trusted SDK or extract one from an offline image. The ARM build uses the Git commit time for clean Qt resources. Set `SOURCE_DATE_EPOCH` to the same Unix timestamp when reproducing a build outside Git. The following commands use Bash, GNU tar and gzip. Run them at the repository root on the build machine.
 
 ```bash
 (
-  set -eu
+  set -euo pipefail
   umask 077
   bin/build arm
   out=$(mktemp -d)
   bin/provider-apps stage --build build/arm --out "$out/providers"
   (cd "$out/providers" && sha256sum --check --quiet SHA256SUMS)
-  tar -C "$out" -czf "$out/streamhub-tv.tar.gz" providers
+  tar -C "$out" --sort=name --owner=0 --group=0 --numeric-owner --mtime=@0 -cf - providers \
+    | gzip -n > "$out/streamhub-tv.tar.gz"
   sha256sum "$out/streamhub-tv.tar.gz"
 )
 ```

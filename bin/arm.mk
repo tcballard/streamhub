@@ -40,7 +40,10 @@ $(D)/streamhub-wpe: wpe/streamhub_wpe.cpp $(wildcard wpe/*.h) $(D)/streamhub-idl
 	$(CXX) $(FLAGS) -DSTREAMHUB_WPE_IDLE=1 -DSTREAMHUB_WPE_ACTIVATION=1 -I$(D) $(shell pkg-config --cflags $(WPE)) $< $(D)/streamhub-idle.o $(D)/streamhub-activation.o $(LINK) $(shell pkg-config --libs $(WPE)) -o $@
 $(D)/moc_%.cpp: src/%.h
 	/usr/lib/qt6/moc $(shell pkg-config --cflags-only-I $(QT)) $< -o $@
-$(D)/resources.cpp: src/resources.qrc $(shell /usr/lib/qt6/rcc --list src/resources.qrc)
+.PHONY: check-rcc-clock
+$(D)/rcc-clock: check-rcc-clock
+	@printf '%s\n' "$${SOURCE_DATE_EPOCH:-local}" | cmp -s - "$@" || printf '%s\n' "$${SOURCE_DATE_EPOCH:-local}" > "$@"
+$(D)/resources.cpp: src/resources.qrc $(shell /usr/lib/qt6/rcc --list src/resources.qrc) $(D)/rcc-clock
 	/usr/lib/qt6/rcc $< -o $@
 $(D)/%.o: src/%.cpp
 	$(CXX) $(FLAGS) $(shell pkg-config --cflags $(QT)) -c $< -o $@
