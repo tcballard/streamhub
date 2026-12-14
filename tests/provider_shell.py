@@ -13,6 +13,7 @@ import subprocess as sp
 import sys
 import time
 
+from web_remote import TEST_BRIDGES
 from wpe_wayland import until
 
 SHELL = r"""
@@ -163,7 +164,7 @@ def check_home(args, root, env, spawn, windows, focused, header, shot):
 
     def probe(receiver, expected, count):
         program = receiver.resolve(strict=True)
-        if program.name == "test-phone":
+        if program.name in TEST_BRIDGES:
             program = program.with_name("native-session")
         command = ([program, "--probe"] if program.name == "native-session" else
                    [sys.executable, "-IB", "-c", CHECK, program])

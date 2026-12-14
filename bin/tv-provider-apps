@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Install provider launchers on the pinned, USB-rooted j42d.
 
-Run after the paired StreamHub update. This tool never changes the receiver,
+Run after an apps-only or paired StreamHub update. This tool never changes the receiver,
 device services, data partitions, shell configuration or pairing files.
 """
 import argparse

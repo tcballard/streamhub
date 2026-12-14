@@ -10,6 +10,11 @@ import time
 from urllib.parse import quote
 
 
+# Support the unified controller and the older phone-only test build.
+TEST_BRIDGES = {"test-link": b"TEST CONTROLLER\n", "test-phone": b"TEST PHONE\n"}
+NATIVE_PROGRAMS = {"native-session", *TEST_BRIDGES}
+
+
 # Use the fixture compositor in place of the TV desktop's foreground lookup.
 # Keep the real grant, D-Bus and playback paths. Translate only known navigation
 # key codes to wtype on the isolated display instead of opening /dev/uinput.
@@ -102,7 +107,7 @@ def receiver_session(receiver, root, env, pid, *, timed=False):
         or env["DBUS_SESSION_BUS_ADDRESS"] != "unix:path=" + str(runtime / "bus")
     ):
         raise RuntimeError("Expected the isolated test compositor and bus")
-    if Path(receiver).name in ("native-session", "test-phone"):
+    if Path(receiver).name in NATIVE_PROGRAMS:
         from native_wire import native_session
         with native_session(receiver, root, env, pid, timed) as wire:
             yield wire

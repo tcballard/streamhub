@@ -68,7 +68,9 @@ Use the [test dependencies and installation steps](provider-apps.md#reproduce-th
     out=$(mktemp -d)
     echo "$out"
     current="$HOME/.local/bin"
-    receiver=../n61-omarchy/shell-plugins/io.github.tcballard.tvremote/pairing/tv-receive
+    # For a current run, compile the host test pair in the public remote checkout.
+    (cd ../omarchy-tv-remote && ./build-native host)
+    receiver=../omarchy-tv-remote/build/host/test-link
     shell="${OMARCHY_A_DESKTOP:?Path to Omarchy A desktop}"
     seat=(--form tv --render-node /dev/dri/renderD128)
     runner=(python3 -B tests/provider_wayland.py)

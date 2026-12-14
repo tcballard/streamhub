@@ -57,9 +57,11 @@ Use `--stats` or F8 during playback. `STREAMHUB_STATS=1` additionally writes num
 
 ## Omarchy TV
 
+[Omarchy TV Remote](https://github.com/tcballard/omarchy-tv-remote) provides a single controller for phones, tablets, laptops and desktops running Omarchy Linux. Each pairs independently. Use the [shared plugin and TV setup guide](https://github.com/tcballard/omarchy-tv-remote#pair-a-tv) for touch gestures, remote search and playback controls.
+
 Use `streamhub --tv` for directional controls. Move Up from the categories or the first service in the sidebar to show the on-screen keyboard. Left and right wrap within a row. Choose ↵ to submit. Menu dismisses the keyboard. The sidebar also reaches Control Center, services and remote help. Swipe left or right during playback to seek five seconds. A canceled timed test returns a failure code so TV Check discards any remaining samples. A normal TV launch activates the existing player over the session bus. `--resume-latest` can resume a partially watched YouTube item. With `OMARCHY_FORM_FACTOR=tv`, the shell receives only its title and progress in a private state file. Video playback keeps the display awake while the visible player advances. A 12-second stall releases the hold.
 
-For native YouTube search, use the on-screen keyboard. Select YouTube in the TV sidebar to open the public web interface. If native search fails, activate the fallback with Enter.
+For native YouTube search, use the paired controller keyboard or the on-screen keyboard. Select YouTube in the TV sidebar to open the public web interface. If native search fails, activate the fallback with Enter.
 
 The matching `streamhub-siri-remote --tv` profile needs the Omarchy TV labwc bindings and the device-specific seat rule. Home, double Home and held Home activate the dock, overview and Control Center. Hold the pad for 0.7 seconds in overview to open the window menu. Hold Menu to switch to pointer mode. This profile refuses dictation and voice commands. The generic pointer service below is intended for other installations.
 

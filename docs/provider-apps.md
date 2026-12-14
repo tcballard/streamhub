@@ -48,7 +48,7 @@ A failed first media open after a playable YouTube response can request one fres
 
 ### TV remote and audio focus
 
-The 0.7 native remote uses a C++17 controller on the XPS or n61, one pinned OpenSSH connection while open and a C++17 receiver on the TV. StreamHub and WPE have no dependency on the controller for local playback. Python is used for the deployment tools, compatibility scripts and tests. The updated remote can navigate and control playback without a Python runtime. Existing paired installations retain the original receiver until explicitly migrated.
+[Omarchy TV Remote](https://github.com/tcballard/omarchy-tv-remote) 0.8 uses a single adaptive QML plugin and the same C++17 controller source on ARM64 and x86-64. A dedicated key on each controller opens one pinned OpenSSH connection while the panel is visible. The TV runs a restricted native receiver. Python is used for setup and tests. Local playback continues with the controller closed. Existing paired 0.7 installations can retain their matching receiver.
 
 On iPlayer in TV mode, pressing Select on a programme records a numeric link identifier on the current WebKit history item. When Back rebuilds the list, the browser can focus the same programme even if the order changed. Focus restoration yields to new input, another focused control or a modal. It keeps no page contents or links on disk and adds no persistent background polling.
 
@@ -112,7 +112,43 @@ The staging tool checks package versions, hashes and signatures before extractin
 
 ## Orchard and TV deployment
 
-Use the local pinned tools only with the intended Apple TV connected and its Orchard disk server running. No reboot, partition change, Bluetooth restart, voice action or pairing reset is part of this update. The first command below builds and checks the ARM bundle locally. The remaining commands are for a separate live hardware session.
+### Independent controllers
+
+For an existing Orchard deployment with a separately managed controller, use an Orchard Dev checkout with `streamhub-tv deploy --apps-only`. It updates the two TV programs and leaves the receiver, keys and controller installations untouched. Use the pinned identity checks on the intended USB-backed TV with the disk server running. Close both apps, review the inspection output and keep both rollback IDs.
+
+```bash
+cd ~/Projects/omarchy-streaming
+bin/build arm
+cd ../orchard-dev
+./streamhub-tv inspect
+```
+
+After verifying the board and current root, run
+
+```bash
+(
+    set -eu
+    cd ~/Projects/orchard-dev
+    ./streamhub-tv deploy --apps-only
+    cd ../omarchy-streaming
+    bin/tv-provider-apps install
+)
+```
+
+For rollback, undo the provider installation first. Replace the placeholders with the recorded provider ID and the separate `apps-` ID, including its prefix. Skip a step that reported no changes.
+
+```bash
+cd ~/Projects/omarchy-streaming
+bin/tv-provider-apps rollback PROVIDER_ID
+cd ../orchard-dev
+./streamhub-tv rollback --apps-only APPS_ID
+```
+
+The desktop and TV controllers can be paired and updated separately using the [remote guide](https://github.com/tcballard/omarchy-tv-remote/blob/main/docs/maintenance.md). A legacy Python receiver needs the matched upgrade below before the standalone plugin can add controllers.
+
+### Older paired installations
+
+Use the local pinned tools only with the intended Apple TV connected and its Orchard disk server running. No reboot, partition change, Bluetooth restart, voice action or pairing reset is part of this update. These commands assume a matched legacy checkout. The build and release test run locally. The inspection and installation commands need a live TV.
 
 ```bash
 (
@@ -162,7 +198,7 @@ cd ~/Projects/omarchy-streaming
 python3 -IB tests/activation.py build/arm --sdk "${ORCHARD_SDK:-$HOME/.cache/orchard/sdk/j42d}"
 python3 -IB tests/tv_provider_install.py --build build/arm --sync ../orchard-sync
 python3 -IB ../orchard-sync/tests/test_dock.py
-(cd ../n61-omarchy/shell-plugins/io.github.tcballard.tvremote && tests/run-offline && tests/run-native)
+(cd ../omarchy-tv-remote && tests/run-offline && tests/run-native all)
 (cd ../orchard-dev && ./test-streamhub-tv && ./test-streamhub-remote-release)
 ```
 
@@ -220,11 +256,11 @@ python3 -IB tests/codec_matrix.py --build build/apps --repeats 2 \
     --render-node /dev/dri/renderD128 --out "$out/codecs"
 ```
 
-For browser tests, point `web` at the staged or installed helper with working media plugins. The recovery fixture checks a stalled first load, retry, stalled page resources during playback and repeated remote key events. It requires a free loopback port 8096, GStreamer tools, ffmpeg and xkbcli. Use `./build-native host` in the remote checkout to build both trusted test programs. `--receiver` with `build/host/test-phone` routes v2 frames through the compiled phone bridge and its sibling `native-session` with fake SSH, private Wayland, a private bus and pipe-backed Linux key events. Use `native-session` directly to isolate the TV side. Never pass the installed receiver. The key-selection checks capture the requested actions. The TV fixture also reorders a programme list while returning through history and verifies visible focus and the next Right press. The masked text check sends real input to the isolated window. The optional landing check visits a public site in a disposable profile, sends only navigation keys and saves private screenshots. Inspect the captures to check actual rendering. A visible browser window does not establish consent, account access or programme playback.
+For browser tests, point `web` at the staged or installed helper with working media plugins. The recovery fixture checks a stalled first load, retry, stalled page resources during playback and repeated remote key events. It requires a free loopback port 8096, GStreamer tools, ffmpeg and xkbcli. Run `./build-native host` in a sibling checkout of [Omarchy TV Remote](https://github.com/tcballard/omarchy-tv-remote) to build both trusted test programs. `--receiver` with `build/host/test-link` routes v2 frames through the shared controller bridge and its sibling `native-session` with fake SSH, private Wayland, a private bus and pipe-backed Linux key events. Use `native-session` directly to isolate the TV side. Never pass the installed receiver. The key-selection checks capture the requested actions. The TV fixture also reorders a programme list while returning through history and verifies visible focus and the next Right press. The masked text check sends real input to the isolated window. The optional landing check visits a public site in a disposable profile, sends only navigation keys and saves private screenshots. Inspect the captures to check actual rendering. A visible browser window does not establish consent, account access or programme playback.
 
 ```bash
 web="$HOME/.local/bin/streamhub-wpe"
-receiver=../n61-omarchy/shell-plugins/io.github.tcballard.tvremote/build/host/test-phone
+receiver=../omarchy-tv-remote/build/host/test-link
 python3 -B tests/wpe_wayland.py "$web" --form tv --recovery --receiver "$receiver" --out "$out/web"
 python3 -B tests/wpe_landing.py "$web" iplayer --form phone --out "$out/public-phone" \
     --render-node /dev/dri/renderD128
@@ -246,7 +282,7 @@ python3 -B tests/wpe_landing.py "$web" iplayer --form tv --walk --receiver "$rec
 To measure the paired receiver locally, use the following from the project checkout with a trusted receiver and a populated anonymous home feed. The test sends 60 horizontal moves and checks 20 row boundaries on a private 1280 × 720 display. It measures from writing a protocol command to observing the expected focus border with grim. The harness checks the receiver’s actual Linux key frames, then uses wtype to reproduce those keys in a private compositor. Wi-Fi, phone gestures, physical displays and speaker output are outside the measurement.
 
 ```bash
-receiver=../n61-omarchy/shell-plugins/io.github.tcballard.tvremote/build/host/test-phone
+receiver=../omarchy-tv-remote/build/host/test-link
 python3 -B tests/provider_wayland.py "$HOME/.local/bin" --form tv --receiver "$receiver" \
     --render-node /dev/dri/renderD128 --out "$out/navigation"
 ```

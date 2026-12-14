@@ -18,6 +18,7 @@ from contextlib import ExitStack
 from pathlib import Path
 
 from host_metrics import descendant_sample as sample, survivors_of
+from web_remote import NATIVE_PROGRAMS
 from wpe_wayland import stop, until
 
 SIZES = {
@@ -106,7 +107,7 @@ def run(args, root, stack, out, identity, title):
     def key(name):
         if not focused():
             raise RuntimeError("private app focus lost")
-        if args.receiver and args.receiver.name in ("native-session", "test-phone"):
+        if args.receiver and args.receiver.name in NATIVE_PROGRAMS:
             remote = {"Left": b"Left", "Right": b"Right", "Up": b"Up", "Down": b"Down",
                       "Escape": b"Back", "Menu": b"Back", "Return": b"Select"}
             if name in remote:

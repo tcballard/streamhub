@@ -18,7 +18,7 @@ import tempfile
 import threading
 import time
 
-from web_remote import insert_search, receiver_session
+from web_remote import NATIVE_PROGRAMS, insert_search, receiver_session
 
 APP_ID = "org.omarchy.streamhub-jellyfin"
 HUB_ID = "org.omarchy.streamhub-wpe"
@@ -570,7 +570,7 @@ def main(args, root, cleanup):
         state = until(matches, f"browser remote state {expected} search {search}", 5)
         if args.receiver and not search:
             assert focused(identity)
-            if args.receiver.name in ("native-session", "test-phone"):
+            if args.receiver.name in NATIVE_PROGRAMS:
                 with receiver_session(args.receiver, root, env, focused(identity)["pid"]) as wire:
                     wire.browser(expected, mask)
             else:
@@ -581,7 +581,7 @@ def main(args, root, cleanup):
     def check_search():
         def reject(session, *, search=False):
             assert focused(APP_ID) and args.receiver
-            if args.receiver.name in ("native-session", "test-phone"):
+            if args.receiver.name in NATIVE_PROGRAMS:
                 with receiver_session(args.receiver, root, env, focused(APP_ID)["pid"]) as wire:
                     wire.expect(rb"State Browser None [0-9]+")
                     mode = b" masked" if search else b""
@@ -866,7 +866,7 @@ if __name__ == "__main__":
     parser.add_argument("binary", type=Path)
     parser.add_argument("--form", default="tv", choices=["tv", "phone", "tablet", "laptop", "desktop"])
     parser.add_argument("--out", type=Path)
-    parser.add_argument("--receiver", type=Path, help="trusted test-phone, native-session or legacy receiver on the isolated bus")
+    parser.add_argument("--receiver", type=Path, help="trusted test-link, test-phone, native-session or legacy receiver on the isolated bus")
     parser.add_argument("--gst-plugins", type=Path, action="append", default=[], metavar="DIR",
                         help="directory of trusted local GStreamer .so files for the disposable test profile (repeatable)")
     mode = parser.add_mutually_exclusive_group()

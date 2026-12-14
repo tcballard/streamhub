@@ -11,7 +11,7 @@ import tempfile
 import threading
 import time
 
-from web_remote import Receiver
+from web_remote import Receiver, TEST_BRIDGES
 
 
 class NativeReceiver(Receiver):
@@ -21,7 +21,7 @@ class NativeReceiver(Receiver):
         self.server_pid = process.pid
 
     def receive_frame(self, line):
-        # The phone bridge translates only the state and readiness labels.
+        # The controller bridge translates only the state and readiness labels.
         return b"State " + line[6:] if line.startswith(b"STATE ") else line
 
     def key(self):
@@ -110,7 +110,7 @@ def private_shell(runtime, display):
 def native_session(receiver, root, env, pid, timed):
     runtime = Path(env["XDG_RUNTIME_DIR"])
     path = Path(receiver).resolve(strict=True)
-    paired = path.name == "test-phone"
+    paired = path.name in TEST_BRIDGES
     program = path.with_name("native-session") if paired else path
     if (program.name != "native-session" or program.read_bytes()[:4] != b'\x7fELF'
             or b"/dev/uinput" in program.read_bytes()):
@@ -129,7 +129,7 @@ def native_session(receiver, root, env, pid, timed):
             # Check the test-only CLI before creating any synthetic fixtures.
             check = sp.run([path, "--test-transport"], stdin=sp.DEVNULL, env=isolated, cwd=td,
                            capture_output=True, timeout=3, check=True)
-            if check.stdout != b"TEST PHONE\n" or b'/usr/bin/ssh' in path.read_bytes():
+            if check.stdout != TEST_BRIDGES[path.name] or b'/usr/bin/ssh' in path.read_bytes():
                 raise RuntimeError("Only the fake-transport bridge can enter this test")
             config = phone / ".config/omarchy-tv-remote"
             config.mkdir(parents=True)
@@ -138,7 +138,7 @@ def native_session(receiver, root, env, pid, timed):
             (config / "host").write_text("192.168.25.8\n")
             (config / "known_hosts").write_text("omarchy-tv ssh-ed25519 fixture\n")
             # No network or credentials. The replacement peer checks the
-            # fixed phone command and hands its stdin/stdout to the TV loop.
+            # fixed controller command and hands its stdin/stdout to the TV loop.
             (phone / "ssh").write_text('''#!/bin/bash
 set -eu
 [[ ${!#} == tv-remote-v2 ]]
