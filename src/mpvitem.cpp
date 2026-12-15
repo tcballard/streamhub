@@ -7,6 +7,7 @@
 #include "innertube.h"
 
 #include <QFile>
+#include <QGuiApplication>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QMutex>
@@ -207,6 +208,9 @@ MpvItem::MpvItem(QQuickItem *parent) : QQuickFramebufferObject(parent) {
     } else {
         mpv_set_option_string(m_mpv, "demuxer-max-bytes", "48M");
         mpv_set_option_string(m_mpv, "demuxer-max-back-bytes", "12M");
+        m_adaptFrameTiming = QSysInfo::currentCpuArchitecture() == "x86_64"
+            && QGuiApplication::platformName().startsWith("wayland")
+            && !qEnvironmentVariableIsSet("LIBGL_ALWAYS_SOFTWARE");
     }
 
     if (mpv_initialize(m_mpv) < 0) {
@@ -422,9 +426,24 @@ void MpvItem::onMpvEvents() {
                 m_seekable = flag;
                 emit seekableChanged();
             }
+            m_checkFrameTiming = m_adaptFrameTiming;
             setLoaded(true);
             // A file can be open while mpv is still waiting for packets.
             setBuffering(false, m_pausedForCache);
+        } else if (ev->event_id == MPV_EVENT_PLAYBACK_RESTART && m_checkFrameTiming && loaded()) {
+            // Check once after the decoder has actually started. libmpv
+            // waits on Qt Quick's render thread. Starting that wait later
+            // lets controls draw between frames without disabling A/V sync.
+            // The file-local option reverts on the next load.
+            m_checkFrameTiming = false;
+            double fps = 0;
+            if (mpv_get_property(m_mpv, "container-fps", MPV_FORMAT_DOUBLE, &fps) < 0) continue;
+            auto *decoder = mpv_get_property_string(m_mpv, "hwdec-current");
+            if (!decoder) continue;
+            const bool shorter = device::shortRenderWait(fps, decoder);
+            mpv_free(decoder);
+            if (shorter && mpv_set_property_string(m_mpv, "file-local-options/video-timing-offset", "0.020") < 0)
+                qWarning("mpv rejected video-timing-offset");
         } else if (ev->event_id == MPV_EVENT_END_FILE) {
             if (m_stopped || m_waitingForStart) continue;
             auto *ef = static_cast<mpv_event_end_file *>(ev->data);
@@ -671,7 +690,10 @@ QString MpvItem::sampleStats() {
                             "frame-drop-count", "decoder-frame-drop-count", "demuxer-cache-duration",
                             "cache-speed", "estimated-vf-fps"})
         mpv_get_property_async(m_mpv, m_statsRequest, key, MPV_FORMAT_STRING);
-    if (qEnvironmentVariableIsSet("STREAMHUB_STATS"))
+    if (qEnvironmentVariableIsSet("STREAMHUB_STATS")) {
         mpv_get_property_async(m_mpv, m_statsRequest, "demuxer-cache-state", MPV_FORMAT_NODE);
+        mpv_get_property_async(m_mpv, m_statsRequest, "avsync", MPV_FORMAT_STRING);
+        mpv_get_property_async(m_mpv, m_statsRequest, "video-timing-offset", MPV_FORMAT_STRING);
+    }
     return text;
 }

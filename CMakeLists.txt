@@ -208,11 +208,15 @@ endif()
 
 add_executable(wpe_tests tests/wpe_tests.cpp src/resources.qrc)
 target_link_libraries(wpe_tests PRIVATE streamhub_core Qt6::Test)
+find_program(PYTHON_INTERPRETER python3)
+if(PYTHON_INTERPRETER)
+  add_test(NAME provider_report COMMAND "${PYTHON_INTERPRETER}" -IB
+    "${CMAKE_SOURCE_DIR}/tests/test_provider_report.py")
+endif()
 if(TARGET streamhub-wpe)
   target_link_libraries(wpe_tests PRIVATE PkgConfig::WPEWEBKIT)
   target_compile_definitions(wpe_tests PRIVATE TEST_WPE_PLATFORM=1)
   add_dependencies(wpe_tests streamhub-wpe streamhub-open)
-  find_program(PYTHON_INTERPRETER python3)
   if(PYTHON_INTERPRETER)
     add_test(NAME provider_manager COMMAND "${PYTHON_INTERPRETER}" -IB
       "${CMAKE_SOURCE_DIR}/tests/provider_manager.py" "$<TARGET_FILE_DIR:streamhub>")

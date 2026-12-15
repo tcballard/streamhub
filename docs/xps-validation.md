@@ -53,7 +53,7 @@ Directional tests cover the desktop and compact app manager, sign-in choices and
 
 ## Playback
 
-Two half-hour checks used different inputs. A local H.264 control on the earlier installation ran for 1,804 seconds at 720p30. It reported no stalls and no dropped frames. The updated native player streamed a public NASA broadcast in a separate 30-minute test. It used the native YouTube search and player, repeated seeks in both directions, a controller disconnect and reconnect, and pause and resume. Its UI and build packaging received further changes after that test.
+The first two half-hour checks used different inputs. A local H.264 control on the earlier installation ran for 1,804 seconds at 720p30. It reported no stalls and no dropped frames. The updated native player streamed a public NASA broadcast in a separate 30-minute test. It used the native YouTube search and player, repeated seeks in both directions, a controller disconnect and reconnect, and pause and resume. Its UI and build packaging received further changes after that test.
 
 | XPS media test | First frame | Frame rate | Presentation drops | Decoder drops |
 |---|---:|---:|---:|---:|
@@ -64,7 +64,53 @@ The public run reported 54,465 frames. All three drops had already occurred by t
 
 Separate short public checks delivered H.264 at 360p, 480p, 720p and 1080p. An initial 480p control attempt timed out and the repeat passed. Ten switches between YouTube and a generated local web video preserved the native owner and paused background audio. All sampled web workers exited. The browser probe checked that both red and blue frames actually appeared, that the paused picture stayed on screen when moved to a different view, and that resume advanced the clock. A software-only WPE run had lost the paused frame intermittently. When Mesa software rendering is explicitly requested, the helper disables the GStreamer GL sink unless the user selected its behaviour. Hardware sessions keep their existing graphics path.
 
-The public web checks used disposable, signed-out profiles. BBC iPlayer reached the programme sign-in requirement through search. Netflix, Prime Video, Disney+, Max, Apple TV+, Twitch, Paramount+, ITVX and Plex displayed a landing page, consent or account prompt. These observations do not establish access to protected media, audible audio or full player controls. A local server stood in for Jellyfin and a custom app.
+The installation at `4287b29` also passed ten starts and returns across four public 720p H.264 results. Median time to first frame was 393 ms and median PSS back on the grid was 149.5 MiB. A further half-hour on that build produced 54,494 frames at 29.97 fps. Both presentation drops were present at the first counter sample, 1,085 ms into the run. We saw no subsequent drops, decoder drops, buffering waits or stalls. On a different attempt, one media request returned HTTP 403. StreamHub showed the service refusal. The test had reported a receiver timeout because no video started. It now checks for a confirmed failure on the current selection before reporting that timeout.
+
+Another public result supplied 720p at 59.94 fps on a 60 Hz private display. The player measured 59.93 fps over 43 seconds. The first counter reading at 1,086 ms included ten presentation drops. There were no additional presentation drops through 44,023 ms, no decoder drops and no cache waits. This separates startup losses from sustained frame pacing. A separate local 720p60 test recorded 60 fps with no drops.
+
+The public web checks used disposable, signed-out profiles. BBC iPlayer accepted a remote search, opened an episode and required sign-in on Play. Back restored the episode and the original search result. Right selected the adjacent card. All eight sampled processes exited. Netflix, Prime Video, Disney+, Max, Apple TV+, Twitch, Paramount+, ITVX and Plex displayed a landing page, consent or account prompt. These observations do not establish access to protected media, audible audio or full player controls. A local server stood in for Jellyfin and a custom app.
+
+### Playback controls on Wayland
+
+libmpv can start waiting for a frame up to 50 ms before presentation. That wait runs on Qt Quick's render thread. It can delay a change to the menu even if decoding and the GPU are keeping up. We compared that default with 8 ms and 20 ms in a temporary instrumented player. At 60 fps the 8 ms setting increased the 95th percentile time from the mpv target to Qt’s swap signal from 16.3 to 22.8 ms. The swap signal is a proxy for presentation. The renderer still follows the player clock.
+
+Each comparison used local H.264 at 720p, a 60 Hz private display, clocked AAC, Intel `vaapi-copy`, and two tests of each setting in original, changed, changed, original order. We measured 28 Down and 28 Back presses per setting and frame rate. The latency starts at the test key command and ends when a capture sees the change. CPU usage counts 100% as one logical core.
+
+| Source | Median open in ms, original → 20 ms | Median close in ms, original → 20 ms | Mean player CPU, original → 20 ms |
+|---|---:|---:|---:|
+| 24 fps | 56.6 → 40.6 | 66.4 → 37.1 | 23.5% → 24.1% |
+| 25 fps | 71.8 → 41.8 | 56.9 → 37.1 | 24.7% → 25.4% |
+| 30 fps | 58.3 → 44.2 | 57.8 → 41.6 | 27.7% → 29.2% |
+| 60 fps | 51.2 → 49.8 | 50.4 → 49.7 | 51.5% → 54.3% |
+
+There were no additional presentation drops after the first counter sample, and no decoder drops. The 95th percentile absolute audio/video offset reported by mpv was below 5.1 ms in these comparisons. We also repeated playback without menu activity. CPU increased from 22.1% to 22.7% of one core at 25 fps, 26.6% to 28.9% at 30 fps and 48.9% to 50.4% at 60 fps. The benefit is quicker controls at common film and TV frame rates, with a small CPU cost and little effect on 60 fps controls.
+
+A separate check opened 60, 25 and 60 fps clips in succession in one player. The active decoder stayed at `vaapi-copy`. Reading the timing option on the same mpv handle gave 50, 20 and 50 ms respectively.
+
+The release applies the 20 ms lead only when the decoder actually reports `vaapi-copy` for a 23.9–30.1 fps source, on x86-64 Wayland outside the low-memory and forced software profiles. It checks once when playback starts and sets a file-local mpv option. This keeps the original setting for the next 60 fps item, unknown frame rates, software decoding, other hardware decoders and j42d.
+
+### Release playback checks
+
+The second comparison used two builds without temporary instrumentation. We ran each frame rate twice per build in alternating order, with 224 menu opens and 224 closes in total. The first two timing columns give medians. The third combines both actions. The last column gives the two measured frame rates after the change.
+
+| Source | Open before → after | Back before → after | All key presses p95 before → after | Rendered fps on the new package |
+|---|---:|---:|---:|---:|
+| 24 fps | 62.72 → 40.48 ms | 65.91 → 36.66 ms | 78.77 → 59.31 ms | 23.999 / 23.999 |
+| 25 fps | 71.59 → 37.22 ms | 56.93 → 37.78 ms | 76.83 → 57.99 ms | 25.0 / 25.0 |
+| 30 fps | 65.9 → 40.22 ms | 56.93 → 55.21 ms | 78.49 → 59.11 ms | 29.941 / 30.0 |
+| 60 fps | 50.5 → 50.08 ms | 50.38 → 49.48 ms | 67.53 → 64.52 ms | 59.996 / 60.0 |
+
+The largest increase in mean player CPU was 2.06 percentage points of one logical core. The new build's 95th percentile absolute A/V offset was at most 5.03 ms. The 60 fps case kept its original 50 ms setting. Startup presentation losses varied from 0 to 13 frames across the two builds, including up to six on the new one. No additional presentation drops or decoder drops appeared after the first counter reading in any of the sixteen runs. These measurements do not show an improvement in startup losses.
+
+### Signed-out web controls
+
+On BBC iPlayer, the expanded search card could cover its own description at the bottom of a 720p display. Its link did not grow when the preview appeared. The TV helper now leaves space for that preview when a search result near an edge gains keyboard focus. A remote search for *Planet Earth* led to *Great Plains* and a sign-in prompt on Play. Back returned first to the selected episode, then to the expanded original result. Right selected the next programme. The preview fit after each movement.
+
+On ITVX, the first direction could leave focus on the entire consent panel. After opening a film and returning through the sign-in prompt, another Back could lose focus in a list where the film occurred several times. We tested directional entry to the consent options without activating one, declined optional cookies in the test profile, opened *Elf* from the second row and reached sign-in. Back twice restored the film in its original row. Right moved one card. Local checks cover duplicate links, changed ordering, late visibility, an intervening button press and consent panels. The player never enters credentials or automatically chooses a consent option.
+
+On a second page of ITVX's top picks, returning to the row used to drop focus. The next press moved to the top banner. Back now focuses the site's Next button when it resets the carousel. Pressing Select restored *Hostages* in the third slot and, on a second trip, *Indiana Jones and the Dial of Destiny* in the fourth. No page was advanced automatically. This check covered one page turn. It does not establish restoration through an arbitrary number of pages.
+
+Plex consumed the fixture's synthetic arrow keys without changing focus. The test now sends the receiver’s Linux key codes through the private compositor and verifies the resulting browser event. With those keys, the installed app moved from Home to Movies & Shows, showed a film’s details and opened an advertising consent prompt on Play. No consent was given. Menu exited and all sampled workers stopped. The public service needed no custom keyboard script.
 
 ## Codec comparison
 
@@ -89,6 +135,11 @@ out=$(mktemp -d)
 bin="$HOME/.local/bin"
 receiver=../omarchy-tv-remote/build/host/test-link
 node=/dev/dri/renderD128
+bin/test-headless timing --build build/apps --render-node "$node" --out "$out/timing"
+for rate in 24 25 30 60; do
+  python3 -B tests/provider_wayland.py "$bin" --form tv --render-node "$node" \
+    --controls-fps "$rate" --out "$out/controls-$rate"
+done
 python3 -B tests/provider_wayland.py "$bin" --form tv --render-node "$node" \
   --desktop-entries --launch-cycles 10 --out "$out/providers"
 python3 -B tests/provider_wayland.py "$bin" --form tv --render-node "$node" \

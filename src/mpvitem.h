@@ -102,6 +102,8 @@ private:
     void reportPlaybackEvent(const char *event) const;
     bool m_seekable = false;
     bool m_waitingForStart = false;
+    bool m_adaptFrameTiming = false;
+    bool m_checkFrameTiming = false;
     bool m_stopped = true;
     bool m_paused = false;
     bool m_opening = false;

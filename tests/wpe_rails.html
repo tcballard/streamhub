@@ -1,0 +1,168 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Duplicate programme links</title>
+<style>
+  body { background:#172234; color:white; font:24px sans-serif; margin:60px }
+  section { margin:50px 0 }
+  a,button { display:inline-block; color:white; background:#29394f; margin-right:28px;
+             padding:40px; font:inherit; text-decoration:none }
+  :focus-visible { outline:4px solid cyan }
+  ul { display:flex; list-style:none; margin:0; padding:0 }
+  li[aria-hidden=true] { position:absolute; left:120vw }
+  ul + [role=button] { display:none }
+  ul:focus-within + [role=button], ul + [role=button]:focus { display:inline-block }
+  [role=dialog] { position:fixed; inset:0; background:#232935f0; padding:15vw 5vw;
+                  display:flex; flex-direction:row-reverse; align-items:center }
+</style>
+<body>
+<script>
+const send = event => fetch('/rail-' + event);
+const guard = location.hash.slice(1);
+let visit = 0;
+function detail() {
+    const play = document.createElement('button');
+    play.textContent = 'Play';
+    play.onclick = () => {
+        history.pushState('account', '', '/iplayer/account');
+        const dismiss = document.createElement('button');
+        dismiss.textContent = 'Close account prompt';
+        document.body.replaceChildren(dismiss);
+        dismiss.focus();
+        send('account');
+    };
+    document.body.replaceChildren(play);
+    play.focus();
+    send('detail');
+}
+function row(title, items) {
+    const section = document.createElement('section');
+    const h2 = document.createElement('h2');
+    h2.textContent = title;
+    section.append(h2);
+    document.body.append(section);
+    for (const name of items) {
+        const link = document.createElement('a');
+        link.href = '/iplayer/episode/' + name;
+        link.textContent = name;
+        link.onclick = event => {
+            event.preventDefault();
+            ++visit;
+            history.pushState('detail', '', link.pathname);
+            detail();
+        };
+        link.onfocus = () => {
+            if (title !== 'Second row' || visit > 1) return send('unexpected');
+            requestAnimationFrame(() => {
+                if (link !== document.activeElement) return;
+                if (!visit) send('ready');
+                else if (!link.matches(':focus-visible')) send('unexpected');
+                else send(name === 'Film' ? 'restored' : name === 'Next' ? 'next' : 'unexpected');
+            });
+        };
+        section.append(link);
+        if (!visit && title === 'Second row' && name === 'Film') link.focus();
+    }
+    return section;
+}
+function library() {
+    document.body.replaceChildren();
+    if (visit > 1) showDialog(false);
+    row('First row', ['Film', 'Next']);
+    setTimeout(() => {
+        const target = row('Second row', visit ? ['New', 'Film', 'Next'] : ['Film', 'Next']);
+        if (visit === 1 && guard === 'pages') return pagedRow(target);
+        if (visit === 1) {
+            // The carousel is mounted before the route transition ends.
+            // Reveal it without adding any more DOM nodes.
+            target.setAttribute('aria-hidden', 'true');
+            if (guard === 'input') {
+                window.addEventListener('keydown', event => {
+                    event.preventDefault();
+                    target.removeAttribute('aria-hidden');
+                    setTimeout(() => send(document.activeElement === document.body ? 'blocked' : 'unexpected'), 500);
+                }, {once:true});
+                send('pending');
+            } else setTimeout(() => target.removeAttribute('aria-hidden'), 220);
+        }
+        if (visit > 1) setTimeout(() => send(document.activeElement === document.body ? 'blocked' : 'unexpected'), 500);
+    }, visit ? 220 : 0);
+}
+// The provider reset to page one. Only the site's Next control can
+// change pages. It first transfers focus to the new page's first film.
+function pagedRow(section) {
+    const [edge, film, first] = section.querySelectorAll('a');
+    // ITVX can start the second page with a live channel, not an
+    // individual programme. The provider moves focus there on Select.
+    first.href = '/channels/live';
+    const list = document.createElement('ul');
+    const page = document.createElement('span');
+    page.textContent = 'Next page';
+    page.setAttribute('role', 'button');
+    page.setAttribute('aria-label', 'Next page');
+    page.tabIndex = 0;
+    section.append(list, page);
+    for (const link of [edge, first, film]) {
+        const li = document.createElement('li');
+        li.append(link);
+        list.append(li);
+        if (link !== edge) {
+            li.setAttribute('aria-hidden', 'true');
+            link.tabIndex = -1;
+        }
+    }
+    page.onfocus = () => send('pager');
+    page.onclick = () => send('unexpected');
+    page.onkeydown = event => {
+        if (!event.isTrusted || event.key !== 'Enter') return send('unexpected');
+        event.preventDefault();
+        setTimeout(() => {
+            for (const link of [first, film]) {
+                link.parentElement.removeAttribute('aria-hidden');
+                link.tabIndex = 0;
+            }
+            first.onfocus = null;
+            first.focus();
+        }, 120);
+    };
+}
+function showDialog(start) {
+    if (!start && guard === 'frame') {
+        const frame = document.createElement('iframe');
+        frame.style.cssText = 'position:fixed;inset:0;width:100%;height:100%;border:none;z-index:5';
+        document.body.append(frame);
+        return;
+    }
+    const modal = document.createElement('aside');
+    modal.setAttribute('role', 'dialog');
+    if (start || guard !== 'role') modal.setAttribute('aria-modal', 'true');
+    modal.tabIndex = 1;
+    modal.innerHTML = '<button>Next choice</button><button>Manage</button>' +
+        '<button hidden>Hidden</button><button disabled>Disabled</button>';
+    document.body.append(modal);
+    const buttons = modal.querySelectorAll('button');
+    buttons[1].onfocus = () => send('manage');
+    buttons[0].onfocus = () => send('choice');
+    modal.onclick = e => {
+        if (e.target !== buttons[0]) return send('unexpected');
+        library();
+    };
+    if (start && guard === 'widget') {
+        modal.insertAdjacentHTML('afterbegin', '<div role="radiogroup"><span role="radio">One</span></div>');
+        // A window-level handler registered by the site should receive
+        // the arrow before any generic dialog fallback tries to use it.
+        window.addEventListener('keydown', event => {
+            if (event.key !== 'ArrowDown') return;
+            send(!event.defaultPrevented && document.activeElement === modal ? 'owned' : 'unexpected');
+            event.preventDefault();
+        });
+    }
+    if (start) {
+        modal.focus();
+        send('modal');
+    }
+}
+// A client-side route change can leave the old view focused briefly.
+// Render the duplicate first and change both position and ordering on Back.
+addEventListener('popstate', e => setTimeout(e.state === 'detail' ? detail : library, 100));
+addEventListener('load', () => showDialog(true));
+</script>

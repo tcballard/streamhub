@@ -7,6 +7,7 @@ Abort if that port is in use. Never contact an existing server or session.
 import argparse
 import base64
 from contextlib import ExitStack
+from functools import lru_cache
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
@@ -34,6 +35,7 @@ reused = []
 notice = []
 search_events = []
 card_events = []
+rail_events = []
 
 
 MOCK_PLAYER = r"""
@@ -277,6 +279,21 @@ class Fixture(BaseHTTPRequestHandler):
             return self.server.recovery.respond(self)
         if self.path == "/next" and self.server.programme:
             return self.server.programme.respond(self)
+        if self.path == "/iplayer/library":
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.end_headers()
+            self.wfile.write(Path(__file__).with_name("wpe_rails.html").read_bytes())
+            return
+        if self.path in ("/rail-modal", "/rail-manage", "/rail-choice",
+                         "/rail-ready", "/rail-detail", "/rail-account", "/rail-restored",
+                         "/rail-next", "/rail-blocked", "/rail-owned", "/rail-pending", "/rail-pager",
+                         "/rail-unexpected"):
+            rail_events.append(self.path.removeprefix("/rail-"))
+            self.send_response(204)
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            return
         if self.path in ("/card-ready", "/episode-loaded", "/card-restored", "/card-next", "/card-return",
                          "/card-clipped", "/card-unexpected"):
             card_events.append(self.path)
@@ -310,17 +327,26 @@ onpageshow = e => {
       const a = document.createElement('a');
       a.href = '/iplayer/episodes/' + name;
       a.textContent = name;
-      a.onfocus = () => requestAnimationFrame(() => requestAnimationFrame(() => {
+      a.onfocus = () => setTimeout(() => {
         if (document.activeElement !== a) return;
         if (!returning) fetch('/card-ready');
         else if (a.matches(':focus-visible')) {
           const rect = a.getBoundingClientRect();
           const bounds = rail.getBoundingClientRect();
-          if (rect.bottom + 5 > innerHeight || rect.top < 5 ||
+          // The delayed search preview is outside the anchor. The focus
+          // ring can fit even when the description below it is clipped.
+          const preview = document.createElement('div');
+          preview.style = 'position:fixed;pointer-events:none;background:#24334c;color:white;padding:10px';
+          preview.style.left = rect.left + 'px';
+          preview.style.top = rect.bottom + 8 + 'px';
+          preview.textContent = 'Programme details';
+          document.body.append(preview);
+          a.onblur = () => preview.remove();
+          if (preview.getBoundingClientRect().bottom > innerHeight || rect.top < 5 ||
               rect.left - 5 < bounds.left || rect.right + 5 > bounds.right) fetch('/card-clipped');
           else fetch(name === 'selected' ? '/card-restored' : name === 'next' ? '/card-next' : '/card-unexpected');
         }
-      }));
+      }, 260);
       rail.append(a);
       if (!returning && name === 'selected') a.focus();
     }
@@ -339,7 +365,7 @@ onpageshow = e => {
             self.send_response(204)
             self.end_headers()
             return
-        if self.path in ("/uncovered", "/hidden"):
+        if self.path in ("/uncovered", "/uncovered-synthetic", "/hidden"):
             notice.append(self.path)
             self.send_response(204)
             self.end_headers()
@@ -390,7 +416,8 @@ addEventListener("keydown", function cover(event) {{
   target.focus({{preventScroll: true}});
   setTimeout(() => {{
     const visible = target.getBoundingClientRect().bottom + 4 < bar.getBoundingClientRect().top;
-    fetch(document.activeElement === target && visible && bar.isConnected ? "/uncovered" : "/hidden");
+    const result = event.isTrusted && event.key === event.code ? "/uncovered" : "/uncovered-synthetic";
+    fetch(document.activeElement === target && visible && bar.isConnected ? result : "/hidden");
   }}, 300);
 }});
 addEventListener("pageshow", () => requestAnimationFrame(() => {{
@@ -429,15 +456,29 @@ def stop(process):
             process.wait(3)
 
 
-def remote_toggle(root, display, run, *, hold):
-    """Send the receiver's actual evdev KEY_PLAYPAUSE on this private seat.
+@lru_cache(maxsize=1)
+def test_keymap(run):
+    """Compile once per fixture, using its private environment and PATH."""
+    try:
+        try:
+            data = run("xkbcli", "compile-keymap", "--output-format", "1", "--layout", "us")
+        except sp.CalledProcessError:
+            # Older xkbcommon releases produce v1 without a format switch.
+            data = run("xkbcli", "compile-keymap", "--layout", "us")
+    except (FileNotFoundError, sp.CalledProcessError) as exc:
+        raise RuntimeError("Physical key tests need xkbcli with a US keymap") from exc
+    return data + b"\0"
 
-    wtype allocates arbitrary physical codes for the requested keysyms. Play
-    and Toggle share XF86AudioPlay, so this case needs the standard keymap.
+
+def evdev_key(root, display, run, code, *, hold=False):
+    """Send a physical key code on the fixture's private Wayland seat.
+
+    wtype assigns arbitrary physical codes to keysyms. Some sites check
+    KeyboardEvent.code as well as key. Play and Toggle also share XF86AudioPlay.
     """
     assert (display.parent in (root/"RUNTIME_DIR", root) and display.is_socket()
             and root.resolve().is_relative_to(Path(tempfile.gettempdir()).resolve()) and not display.is_symlink())
-    keymap = run("xkbcli", "compile-keymap", "--output-format", "1", "--layout", "us") + b"\0"
+    keymap = test_keymap(run)
 
     def words(*values):
         return struct.pack("=" + "I"*len(values), *values)
@@ -475,7 +516,7 @@ def remote_toggle(root, display, run, *, hold):
         client.sendall(request(6, 2, words(0, 0, 0, 0)))
         time.sleep(.24)
         for state in (1, 0):
-            client.sendall(request(6, 1, words(int(time.monotonic()*1000) & 0xffffffff, 164, state)))
+            client.sendall(request(6, 1, words(int(time.monotonic()*1000) & 0xffffffff, code, state)))
             time.sleep(.9 if state and hold else .08)
         client.sendall(request(6, 3, b""))
 
@@ -704,6 +745,13 @@ def main(args, root, cleanup):
     env.update(WAYLAND_DISPLAY=display.name, SWAYSOCK=str(sock))
     until(lambda: b"HEADLESS-" in run("swaymsg", "-rt", "get_outputs"), "headless output")
 
+    def deliver(code):
+        evdev_key(root, display, run, code)
+
+    def navigate(pid, button):
+        with receiver_session(args.receiver, root, env, pid) as wire:
+            wire.navigate(button, deliver=deliver)
+
     def controls(expected, identity=APP_ID, mask=63, *, search=False):
         if args.form != "tv":
             return
@@ -823,7 +871,7 @@ def main(args, root, cleanup):
             if name == "KEY_PLAYPAUSE":
                 # Hold across the seat's normal repeat delay, then use a
                 # short press to resume. Both must transition exactly once.
-                remote_toggle(root, display, run, hold=event == "paused")
+                evdev_key(root, display, run, 164, hold=event == "paused")
             else:
                 key(name)
             until(lambda: flow.events.count(signal) > before, name + " delivery", 3)
@@ -1125,8 +1173,7 @@ def main(args, root, cleanup):
             run("wtype", "-s", "240", "-M", "shift", "-k", "Tab", "-m", "shift", "-s", "100")
             controls(0, CUSTOM_APP)
         if native:
-            with receiver_session(args.receiver, root, env, owner) as wire:
-                wire.navigate(b"Select")
+            navigate(owner, b"Select")
         else:
             key("Return")
         wait_page("episode", 1)
@@ -1164,8 +1211,7 @@ def main(args, root, cleanup):
                   {k: round(statistics.median(row[k] for row in times), 2) for k in times[0]}, flush=True)
         assert seen == ["/seen-library", "/seen-episode"]
         if native:
-            with receiver_session(args.receiver, root, env, owner) as wire:
-                wire.navigate(b"Back")
+            navigate(owner, b"Back")
         else:
             key("XF86Back")
         wait_page("library", 2)
@@ -1250,12 +1296,19 @@ def main(args, root, cleanup):
     controls(0)
     if args.form == "tv":
         check_search()
-        key("Down")
+        native = args.receiver and args.receiver.name in NATIVE_PROGRAMS
+        if native:
+            navigate(app.pid, b"Down")
+        else:
+            key("Down")
         until(lambda: notice, "fixed banner focus probe")
         until(lambda: painted((57, 69, 85), 20), "fixed notice painted")
         if args.out:
             run("grim", str(args.out/"wpe-focus-tv.png"))
-        assert notice == ["/uncovered"], "focused control hidden behind fixed notice"
+        assert notice in (["/uncovered"], ["/uncovered-synthetic"]), "focused control hidden behind fixed notice"
+        if native:
+            assert notice == ["/uncovered"], "remote key lost its physical code in the browser"
+            print("PASS trusted ArrowDown with matching key and code", flush=True)
         print("PASS focused button visible above intact notice", flush=True)
     key("Return")
     wait_page("next", 1)
@@ -1296,17 +1349,17 @@ def main(args, root, cleanup):
         cards.stdin.write(b"http://localhost:8096/iplayer/search\n")
         cards.stdin.close()
         until(lambda: focused(HUB_ID) and "/card-ready" in card_events, "programme card")
-        key("Return")
+        navigate(cards.pid, b"Select") if native else key("Return")
         until(lambda: "/episode-loaded" in card_events, "episode")
-        key("Escape")
+        navigate(cards.pid, b"Back") if native else key("Escape")
         until(lambda: "/card-return" in card_events, "return to search")
         until(lambda: any(event in card_events for event in ("/card-restored", "/card-clipped", "/card-unexpected")),
               "visible focus on same programme", 5)
         if args.out:
             run("grim", str(args.out/"wpe-history-tv.png"))
-        assert "/card-clipped" not in card_events, "programme focus ring clipped on Back"
+        assert "/card-clipped" not in card_events, "programme focus or preview clipped on Back"
         assert "/card-restored" in card_events, "Back focused the wrong programme"
-        key("Right")
+        navigate(cards.pid, b"Right") if native else key("Right")
         until(lambda: any(event in card_events for event in ("/card-next", "/card-clipped", "/card-unexpected")),
               "right from restored programme")
         assert "/card-clipped" not in card_events, "next programme focus ring clipped at rail edge"
@@ -1316,6 +1369,36 @@ def main(args, root, cleanup):
         assert cards.wait(5) == 0
         until(lambda: not windows(), "card test exit")
         print("PASS visible programme focus on Back through delayed reordering, then Right", flush=True)
+        def check_rails(guard, actions):
+            rail_events.clear()
+            rails = spawn(args.binary, "--url-stdin", "--fullscreen", stdin=sp.PIPE)
+            rails.stdin.write(f"http://localhost:8096/iplayer/library#{guard}\n".encode())
+            rails.stdin.close()
+            until(lambda: focused(HUB_ID) and rail_events, "duplicate programme rows")
+            assert rail_events == ["modal"]
+            for i, (button, result) in enumerate(actions, start=1):
+                if native:
+                    navigate(rails.pid, button)
+                else:
+                    key({b"Select": "Return", b"Back": "Escape", b"Down": "Down", b"Right": "Right"}[button])
+                until(lambda: len(rail_events) > i, "programme row " + guard + ": " + result, 5)
+                assert rail_events[i:] == [result], (guard, rail_events)
+                if args.out and result == "restored" and guard == "modal":
+                    run("grim", str(args.out/"wpe-duplicate-tv.png"))
+            close_browser(rails)
+
+        sequence = [
+            (b"Down", "manage"), (b"Right", "choice"), (b"Select", "ready"),
+            (b"Select", "detail"), (b"Select", "account"), (b"Back", "detail"),
+            (b"Back", "restored"), (b"Right", "next"),
+            (b"Select", "detail"), (b"Back", "blocked"),
+        ]
+        for guard in ("modal", "role", "frame"):
+            check_rails(guard, sequence)
+        check_rails("input", sequence[:6] + [(b"Back", "pending"), (b"Right", "blocked")])
+        check_rails("pages", sequence[:6] + [(b"Back", "pager"), (b"Select", "restored")])
+        check_rails("widget", [(b"Down", "owned")])
+        print("PASS dialog arrows, delayed rows, duplicate programme restoration and prompt priority", flush=True)
     print(f"PASS {args.form} {size}, first local page {startup} ms, focus, history, reload, cookies, handoff, exit")
 
     if not args.recovery:

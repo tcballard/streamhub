@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Verify native launcher handoff on a disposable Wayland display and bus.
 
-Performs the normal anonymous YouTube home refresh. Never imports a browser
-profile, credentials or display information from the caller. Video playback is opt-in.
+Performs the normal anonymous YouTube home refresh except in local fixture mode.
+Never imports a browser profile, credentials or display information from the caller.
+Video playback is opt-in.
 """
 
 import argparse
@@ -19,6 +20,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, nullcontext
 from pathlib import Path
 
+from provider_report import drop_window, media_failure
 from host_metrics import (
     descendant_sample,
     survivors_of,
@@ -66,7 +68,8 @@ def test(args, root, cleanup):
     if args.render_node:
         env.pop("LIBGL_ALWAYS_SOFTWARE")
         env.update(WLR_RENDERER="gles2", WLR_RENDER_DRM_DEVICE=str(args.render_node))
-    if args.play_public:
+    playback = args.play_public or args.controls_fps
+    if playback:
         null = root / "null.conf"
         # ALSA's null PCM consumes audio faster than a real clock. Test the
         # no-sink case by default. Keep the null PCM for comparisons.
@@ -125,6 +128,8 @@ def test(args, root, cleanup):
                             "frame-drop-count",
                             "decoder-frame-drop-count",
                             "estimated-vf-fps",
+                            "avsync",
+                            "video-timing-offset",
                             "demuxer-cache-duration",
                             "cache-speed",
                             "total-bytes",
@@ -411,7 +416,7 @@ def test(args, root, cleanup):
 
     spawn("dbus-daemon", "--session", "--nofork", "--address=" + env["DBUS_SESSION_BUS_ADDRESS"])
     until(lambda: (root / "bus").is_socket(), "session bus")
-    if args.clocked_audio:
+    if args.clocked_audio or args.controls_fps:
         # Only the policy manager is started. It has no hardware, capture or
         # Bluetooth monitors. All sockets and the isolated sink live in root.
         assert Path(env["XDG_RUNTIME_DIR"]) == root
@@ -443,10 +448,18 @@ context.objects = [
             assert all(s["name"] in ("StreamHubFixture", "auto_null") for s in sinks)
             return next((s for s in sinks if s["name"] == "StreamHubFixture"), None)
 
+        def check_audio():
+            sink = virtual_sink()
+            assert sink and sink["state"] == "RUNNING", "private audio clock inactive"
+            streams = json.loads(call("pactl", "-f", "json", "list", "sink-inputs"))
+            assert any(s["sink"] == sink["index"] and not s["corked"] for s in streams), "no audio stream"
+            print("PASS private PipeWire sink running with an uncorked stream", flush=True)
+
         until(virtual_sink, "clocked virtual sink")
     config = root / "sway.conf"
+    mode = layout[args.form] + ("@60Hz" if playback else "")
     config.write_text(
-        f"output * mode {layout[args.form]}\nseat * hide_cursor 200\ndefault_border none\n"
+        f"output * mode {mode}\nseat * hide_cursor 200\ndefault_border none\n"
         "xwayland disable\nfocus_on_window_activation focus\n"
     )
     spawn("sway", "-c", config)
@@ -455,7 +468,23 @@ context.objects = [
     env.update(WAYLAND_DISPLAY=display.name, SWAYSOCK=str(ipc))
     outputs = json.loads(call("swaymsg", "-rt", "get_outputs"))
     assert len(outputs) == 1 and outputs[0]["name"].startswith("HEADLESS-") and not apps()
-    spawn("wtype", "-s", str(90000 + 1000 * args.sustain_seconds
+    if playback:
+        current = outputs[0]["current_mode"]
+        assert (current["width"], current["height"], current["refresh"]) == (1280, 720, 60000)
+        print("Private playback display", mode, flush=True)
+    if args.controls_fps:
+        from playback_controls import control_clip, measure_menu
+        env.update(STREAMHUB_BENCH_FILE=control_clip(root, env, args.controls_fps),
+                   STREAMHUB_BENCH_SECONDS="20")
+        spawn("wtype", "-s", "35000")
+        owner = spawn(args.build / "streamhub-youtube", "--tv", "--stats", measure=True)
+        until(lambda: len(samples) >= 2 and samples[-1]["frames"] > 10, "local fixture", 9)
+        assert any(p.resolve() == args.render_node for p in Path(f"/proc/{owner.pid}/fd").iterdir())
+        check_audio()
+        measure_menu(owner, samples, call, shot, args.out, args.controls_fps)
+        until(lambda: not apps(), "local player cleanup")
+        return
+    spawn("wtype", "-s", str(90000 + 1000 * (args.sustain_seconds + args.observe_seconds)
                              + 30000 * (args.launch_cycles - 1 + args.play_cycles - 1)))
     time.sleep(0.3)
     if args.desktop_entries:
@@ -761,34 +790,31 @@ context.objects = [
                     break
             if index is None:
                 raise RuntimeError("No matching duration in the visible results")
-        def start_result(wire):
-            wire.navigate(b"Select")
-            try:
-                wire.video_state(paused=False)
-            except RuntimeError:
-                # Capture failures before Playing, including service errors.
-                # Persist only the filtered numeric diagnostics.
-                shot("receiver-failure")
-                if args.out:
-                    (args.out / "timings.json").write_text(json.dumps(timings, indent=2) + "\n")
-                raise
 
-        with receiver() as wire:
+        attempt_start = len(timings)
+
+        def start_result(wire):
+            nonlocal attempt_start
+            attempt_start = len(timings)
             if wire:
-                wire.expect(b"State Home " + wire.sink + b" 0")
-            for _ in range(index // 4):
-                wire.navigate(b"Down") if wire else key("Down")
-            for _ in range(index % 4):
-                wire.navigate(b"Right") if wire else key("Right")
-            shot("results")
-            if wire:
-                start_result(wire)
+                wire.navigate(b"Select")
+                wire.video_state(paused=False)
             else:
                 key("Return")
+
         playing = lambda: str(properties.Get("org.mpris.MediaPlayer2.Player", "PlaybackStatus"))
-        time.sleep(1)
-        shot("resolving")
         try:
+            with receiver() as wire:
+                if wire:
+                    wire.expect(b"State Home " + wire.sink + b" 0")
+                for _ in range(index // 4):
+                    wire.navigate(b"Down") if wire else key("Down")
+                for _ in range(index % 4):
+                    wire.navigate(b"Right") if wire else key("Right")
+                shot("results")
+                start_result(wire)
+            time.sleep(1)
+            shot("resolving")
             until(lambda: playing() == "Playing", "public playback", 16)
             if args.match_duration:
                 expected = 0
@@ -899,14 +925,11 @@ context.objects = [
                         json.dumps(thread_report(usage), indent=2) + "\n"
                     )
             print("Public playback before pause", json.dumps(samples[-1]), flush=True)
+            split = drop_window(samples.copy())
+            if split:
+                print("Drop counters at first sample and increase since then", json.dumps(split), flush=True)
             if args.clocked_audio:
-                sink = virtual_sink()
-                assert sink and sink["state"] == "RUNNING", "private audio clock inactive"
-                streams = json.loads(call("pactl", "-f", "json", "list", "sink-inputs"))
-                assert any(s["sink"] == sink["index"] and not s["corked"] for s in streams), (
-                    "no audio stream"
-                )
-                print("PASS private PipeWire sink running with an uncorked stream", flush=True)
+                check_audio()
             if args.out:
                 (args.out / "metrics.json").write_text(json.dumps(samples, indent=2) + "\n")
                 (args.out / "timings.json").write_text(json.dumps(timings, indent=2) + "\n")
@@ -1040,6 +1063,11 @@ context.objects = [
             if args.out:
                 (args.out / "timings.json").write_text(json.dumps(timings, indent=2) + "\n")
             print("Public playback incomplete, status", playing())
+            # A refused stream never enters Video state. Surface the confirmed
+            # player error instead of blaming the controller for the timeout.
+            failure = media_failure(timings[attempt_start:])
+            if failure:
+                raise RuntimeError(failure) from None
             raise
         finally:
             player.Stop()
@@ -1200,6 +1228,8 @@ if __name__ == "__main__":
         action="store_true",
         help="try anonymous public playback via the TV remote DBus interface",
     )
+    parser.add_argument("--controls-fps", type=int, choices=(24, 25, 30, 60),
+                        help="measure the TV playback menu on a 720p clip with private clocked audio")
     audio = parser.add_mutually_exclusive_group()
     audio.add_argument("--null-pcm", action="store_true", help="simulate an unclocked ALSA null sink")
     audio.add_argument(
@@ -1226,6 +1256,11 @@ if __name__ == "__main__":
         help="keep a long public result playing for 15–3600 seconds and reconnect the remote peer",
     )
     args = parser.parse_args()
+    if args.controls_fps and (args.form != "tv" or not args.render_node or args.play_public
+                              or args.desktop_entries or args.receiver or args.hub_first
+                              or args.height != 720 or args.cycles != 2
+                              or args.leave_cycles or args.refocus_cycles != 1):
+        parser.error("--controls-fps requires --render-node and runs separately on the 720p TV seat")
     if args.match_duration and not re.fullmatch(
         r"(?:[0-9]{1,2}:)?[0-9]{1,2}:[0-5][0-9]", args.match_duration
     ):
@@ -1239,7 +1274,7 @@ if __name__ == "__main__":
                                  or args.result_index or args.require_height):
         parser.error("--play-cycles needs --play-public and --receiver with the default result only")
     if (
-        args.clocked_audio
+        (args.clocked_audio and not args.controls_fps)
         or args.null_pcm
         or args.result_index
         or args.sustain_seconds

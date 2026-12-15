@@ -23,6 +23,11 @@ inline bool lowMemory() {
     }();
     return ram > 0 && ram <= 2500;
 }
+inline bool shortRenderWait(double fps, QByteArrayView decoder) {
+    // Includes 24000/1001 and 30000/1001. Higher rates showed no useful
+    // improvement in control latency. Leave unmeasured decoders alone.
+    return fps >= 23.9 && fps <= 30.1 && decoder == "vaapi-copy";
+}
 inline bool j42d(const QByteArray &description) {
     const auto lower = description.toLower();
     return lower.contains("apple tv hd") || lower.contains("appletv5,3") || lower.contains("j42d");

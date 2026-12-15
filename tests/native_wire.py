@@ -36,7 +36,7 @@ class NativeReceiver(Receiver):
         assert frames == [(0, 0, 1, code, 1), syn, (0, 0, 1, code, 0), syn]
         return code
 
-    def navigate(self, button):
+    def navigate(self, button, *, deliver=None):
         def focus(node):
             return ((node.get('focused') and node.get('pid') == self.pid) or
                     any(focus(item) for item in node['nodes'] + node['floating_nodes']))
@@ -47,6 +47,9 @@ class NativeReceiver(Receiver):
         expected, name = names[button]
         assert code == expected
         assert focus(json.loads(sp.check_output(["swaymsg", "-rt", "get_tree"], env=self.env, timeout=2)))
+        if deliver is not None:
+            deliver(code)
+            return
         stroke = ["-k", name] if self.timed else ["-s", "100", "-P", name, "-s", "55", "-p", name, "-s", "100"]
         sp.run(["/usr/bin/wtype", *stroke], env=self.env, check=True, timeout=3)
 

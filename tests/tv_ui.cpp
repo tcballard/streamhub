@@ -1851,6 +1851,50 @@ private slots:
         QVERIFY(player->loaded());
         press(Qt::Key_Escape);
     }
+    void fileLocalTiming() {
+        if (qEnvironmentVariableIsEmpty("TV_TIMING_60"))
+            QSKIP("Run bin/test-headless timing on x86-64 Wayland with VA-API copy");
+        Translator translator(dir.filePath("language"));
+        Theme theme(dir.path());
+        Offline offline;
+        Backend backend(nullptr, dir.filePath("timing.json"), &offline);
+        QQmlApplicationEngine engine;
+        load(engine, backend, theme, translator);
+        QVERIFY(window);
+        QPointer<MpvItem> player;
+        double original = -1;
+        for (const int fps : {60, 25, 60}) {
+            const auto path = qEnvironmentVariable(fps == 25 ? "TV_TIMING_25" : "TV_TIMING_60");
+            QVERIFY(QFileInfo(path).isFile());
+            backend.playVideo(QUrl::fromLocalFile(path).toString(), "Timing fixture");
+            QTRY_VERIFY(backend.playing());
+            if (original < 0) player = window->findChild<MpvItem *>();
+            QVERIFY(player);
+            QCOMPARE(player.data(), window->findChild<MpvItem *>());
+            auto *mpv = player->mpvHandle();
+            QVERIFY(mpv);
+            auto number = [mpv](const char *name) {
+                double value = -1;
+                return mpv_get_property(mpv, name, MPV_FORMAT_DOUBLE, &value) >= 0 ? value : -1.;
+            };
+            QTRY_VERIFY_WITH_TIMEOUT(player->loaded() && player->position() >= .75 &&
+                                     qAbs(number("container-fps") - fps) < .1, 6000);
+            char *name = mpv_get_property_string(mpv, "hwdec-current");
+            const QByteArray decoder(name);
+            mpv_free(name);
+            QCOMPARE(decoder, QByteArray("vaapi-copy"));
+            const double lead = number("video-timing-offset");
+            qInfo() << fps << "fps, render lead in ms" << lead * 1000;
+            if (original < 0) {
+                QVERIFY(lead > 0 && !qFuzzyCompare(lead, .020));
+                original = lead;
+            }
+            QCOMPARE(lead, fps == 25 ? .020 : original);
+        }
+        press(Qt::Key_Escape);
+        QTRY_VERIFY(!backend.playing());
+        QTRY_VERIFY(player.isNull());
+    }
     void playbackCycles() {
         const int cycles = qEnvironmentVariableIntValue("TV_PLAY_CYCLES");
         if (!cycles) QSKIP("Run the repeated playback test on an isolated Wayland seat");

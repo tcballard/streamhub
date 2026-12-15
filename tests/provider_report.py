@@ -8,6 +8,47 @@ from statistics import median
 APPS = {"org.omarchy.streamhub-youtube": "YouTube", "org.omarchy.streamhub-iplayer": "iPlayer"}
 
 
+def media_failure(attempt):
+    """Only describe a failed open. An HTTP warning alone may be recoverable."""
+    codes = {"http-403": "403", "http-429": "429", "http-4xx": "4xx", "http-5xx": "5xx"}
+    status = None
+    failed = False
+    for record in attempt:
+        event = record["event"]
+        if event in ("open", "open-split", "loaded"):
+            # A fresh manifest can produce more than one open per selection.
+            status, failed = None, False
+        elif event in codes:
+            status = codes[event]
+        elif event == "open-error":
+            failed = True
+    if failed:
+        return "Media open failed" + (f" (HTTP {status})" if status else "")
+    return None
+
+
+def drop_window(samples):
+    """Separate initial and subsequent drops on one uninterrupted counter series."""
+    if len(samples) < 2:
+        return None
+    # mpv properties are asynchronous. elapsed_ms belongs to a later UI update.
+    keys = ("properties_ms", "frame-drop-count", "decoder-frame-drop-count")
+    previous = None
+    for sample in samples:
+        current = tuple(sample.get(k) for k in keys)
+        if any(v is None or not math.isfinite(v) or v < 0 for v in current):
+            return None
+        if previous and (current[0] <= previous[0] or current[1] < previous[1] or current[2] < previous[2]):
+            return None
+        previous = current
+    first, last = samples[0], samples[-1]
+    result = {"first_ms": int(first["properties_ms"]), "last_ms": int(last["properties_ms"])}
+    for key, kind in zip(keys[1:], ("presentation", "decoder")):
+        result[kind + "_first"] = int(first[key])
+        result[kind + "_later"] = int(last[key] - first[key])
+    return result
+
+
 def compare(description, before, after):
     if not before or len(before) != len(after):
         raise ValueError("Missing or unbalanced samples for " + description)

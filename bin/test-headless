@@ -19,7 +19,7 @@ sys.path.insert(0, str(root/'tests'))
 from host_metrics import process_sample, render_stats, thread_report, thread_sample
 
 parser = argparse.ArgumentParser(description=__doc__)
-parser.add_argument('check', choices=('launch', 'idle', 'playback', 'bench', 'ui', 'cycles'))
+parser.add_argument('check', choices=('launch', 'idle', 'playback', 'bench', 'ui', 'cycles', 'timing'))
 parser.add_argument('--cycles', type=int, choices=range(2, 101), metavar='2–100',
                     help='repeat the same clip in the same process (default 40)')
 parser.add_argument('--reuse-player', action='store_true', help='change files without returning to the grid')
@@ -43,13 +43,13 @@ clip = args.clip.resolve()
 entry = build/('streamhub-youtube' if args.youtube else 'streamhub')
 if (args.cycles or args.reuse_player or args.system_allocator) and args.check != 'cycles':
     parser.error('cycle options require the cycles test')
-if args.check == 'cycles' and not args.render_node:
-    parser.error('the cycles test needs a render-only device')
+if args.check in ('cycles', 'timing') and not args.render_node:
+    parser.error('the cycles and timing tests need a render-only device')
 if args.check in ('playback', 'bench', 'cycles') and not clip.is_file():
     parser.error('missing local clip')
 if args.render_node:
     node = args.render_node.resolve()
-    if (args.check not in ('bench', 'cycles') or node.parent != Path('/dev/dri') or
+    if (args.check not in ('bench', 'cycles', 'timing') or node.parent != Path('/dev/dri') or
             not re.fullmatch('renderD[0-9]+', node.name) or not node.is_char_device()):
         parser.error('bench needs a render-only device such as /dev/dri/renderD128')
 elif not (root/'build/headless/platforms/libtvtest.so').exists():
@@ -172,6 +172,17 @@ def measure_cycles(env):
 
 
 def run(env):
+    if args.check == 'timing':
+        from playback_controls import control_clip
+        for rate in (60, 25):
+            env[f'TV_TIMING_{rate}'] = control_clip(Path(env['HOME']), env, rate, seconds=6, audio=False)
+        with sp.Popen(['wtype', '-s', '30000'], env=env) as keyboard:
+            try:
+                sp.run([build/'tv_ui', 'fileLocalTiming', '-o', str(out/'timing.txt') + ',txt',
+                        '-o', '-,txt'], env=env, timeout=28, check=True)
+            finally:
+                keyboard.terminate()
+        return
     if args.check == 'cycles':
         return measure_cycles(env)
     if args.check == 'idle':

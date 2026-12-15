@@ -989,6 +989,16 @@ private slots:
         QVERIFY(backend.tvMode());
     }
 
+    void frameTimingAppliesOnlyToMeasuredDecoderAndRates() {
+        for (double fps : {24000. / 1001, 24., 25., 30000. / 1001, 30.}) {
+            QVERIFY(device::shortRenderWait(fps, "vaapi-copy"));
+            for (auto decoder : {"", "no", "vaapi", "vulkan", "drm"})
+                QVERIFY(!device::shortRenderWait(fps, decoder));
+        }
+        for (double fps : {-1., 0., 12., 48., 50., 60000. / 1001, 60., 120.})
+            QVERIFY(!device::shortRenderWait(fps, "vaapi-copy"));
+    }
+
     void procMemoryAndSiriReports() {
         QCOMPARE(device::memoryMiB("MemTotal:    2097152 kB\nMemFree: 34 kB"), 2048);
         QCOMPARE(device::memoryMiB("MemFree: 99 kB"), 0);

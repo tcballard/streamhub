@@ -73,7 +73,9 @@ A failed first media open after a playable YouTube response can request one fres
 
 [Omarchy TV Remote](https://github.com/tcballard/omarchy-tv-remote) 0.8 uses a single adaptive QML plugin and the same C++17 controller source on ARM64 and x86-64. A dedicated key on each controller opens one pinned OpenSSH connection while the panel is visible. The TV runs a restricted native receiver. Python is used for setup and tests. Local playback continues with the controller closed. Existing paired 0.7 installations can retain their matching receiver. Custom web controls and typing require receiver 0.8.1 or later. The [0.8.2 receiver upgrade](https://github.com/tcballard/omarchy-tv-remote/blob/main/docs/maintenance.md#custom-streamhub-apps) also cancels pending actions on disconnect. Finish any paired migration first.
 
-On iPlayer in TV mode, pressing Select on a programme records a numeric link identifier on the current WebKit history item. When Back rebuilds the list, the browser can focus the same programme even if the order changed. Focus restoration yields to new input, another focused control or a modal. It keeps no page contents or links on disk and adds no persistent background polling.
+On iPlayer and ITVX in TV mode, pressing Select on a programme records a numeric identifier on the current WebKit history item. This includes the row heading where available so Back can restore the same card even when a film appears in more than one row. Restoration yields to new input, focused controls and visible prompts. It stops after three seconds and saves no links or page contents to disk. When a provider focuses a whole dialog containing one row of buttons, a direction can move into the row. Select is still required to choose an option.
+
+ITVX can reset a horizontal row to its first page on Back. If the previous programme is on the next page, the helper offers the row’s own Next control. Press Select to turn the page and return to the programme once the site reveals it. Moving away cancels the pending selection. StreamHub never clicks Next or changes the provider's visibility settings.
 
 The web helper publishes its app identifier, control flags and a random number for the current search focus on the session bus. It never sends page URLs, field labels or values with these notifications. The paired receiver checks the focused window and owner. Recognized search boxes can open the remote keyboard. Changing focus invalidates the previous edit session. Password and one-time code fields are excluded from automatic search detection. Remote web drafts are masked. Voice stays off.
 
@@ -313,6 +315,21 @@ python3 -B tests/provider_wayland.py "$HOME/.local/bin" --desktop-entries --form
 
 For repeated app switching, live Quickshell checks and public category returns, follow the [performance test commands](provider-performance.md#reproduce).
 
+On an x86-64 Wayland machine with more than 2.5 GiB of RAM and H.264 decoding through `vaapi-copy`, check that the menu timing adjustment applies only to the current file. This isolated test uses FFmpeg to generate silent 720p clips, opens 60, 25 and 60 fps in the same player, checks the decoder, then verifies that the original lead time returns after the 25 fps file.
+
+```bash
+bin/test-headless timing --build build/apps --render-node /dev/dri/renderD128 --out "$out/timing"
+```
+
+To measure the playback menu without network or account access, use a generated H.264 and AAC clip on the 60 Hz test display. This requires FFmpeg with libx264, a render node and the private PipeWire setup below. Each run opens and closes the menu fourteen times. The test requires video frames and audio-clock position to keep advancing, at least 95% of the expected frame rate, and complete drop counters. `controls.json` includes the key timings, codec, decoder, reported A/V offset when available, and presentation and decoder drops before and after the first counter sample. The timer includes launching wtype and capturing a change to a fixed white patch behind the menu. It does not measure a physical gesture or display scanout. Watch the CPU, drop counts and rendered frame rate as well as the two latencies.
+
+```bash
+for rate in 24 25 30 60; do
+    python3 -B tests/provider_wayland.py build/apps --form tv --controls-fps "$rate" \
+        --render-node /dev/dri/renderD128 --out "$out/controls-$rate"
+done
+```
+
 For public-video testing on an XPS with the Intel render node, the following additional command requires Python D-Bus. It opens a public Mars landing search, exercises the TV keyboard protocol, samples only numerical player counters, checks three seek pairs, then stops the video and closes the app. Use `--clocked-audio` to start a private PipeWire instance, Pulse compatibility service and WirePlumber policy profile with only a timed virtual sink. The test checks that an uncorked stream reaches that sink. Without this flag it tests the no-output path. Neither mode tests audible sound.
 
 ```bash
@@ -328,6 +345,8 @@ python3 -B tests/provider_wayland.py build/apps --form tv --play-public --play-c
     --render-node /dev/dri/renderD128 --out "$out/repeated"
 ```
 
+Public playback uses a private 1280 × 720 display at 60 Hz. When both counters are available, the test reports the presentation and decoder drops seen by the first mpv sample and the increases since that sample. It uses the time of the asynchronous property requests. A reset or missing counter prevents this comparison. A confirmed media open failure reports the HTTP status class or a known refusal code even if the remote is still waiting for the player. HTTP warnings alone do not establish a failed open.
+
 For an extended run, use a visible result whose duration exceeds the requested time. Duration matching requires ImageMagick and Tesseract. The public catalogue can change. The harness fails if there is no matching result or the requested resolution is unavailable. It records display and decoder counters, cache waits, per-thread CPU, available DRM engine counters and save timings. Media addresses and raw mpv diagnostics stay out of the report.
 
 ```bash
@@ -338,7 +357,7 @@ python3 -IB tests/codec_matrix.py --build build/apps --repeats 2 \
     --render-node /dev/dri/renderD128 --out "$out/codecs"
 ```
 
-For browser tests, point `web` at the staged or installed helper with working media plugins. The recovery fixture checks a stalled first load, retry, stalled page resources during playback and repeated remote key events. It requires a free loopback port 8096, GStreamer tools, ffmpeg and xkbcli. Run `./build-native host` in a sibling checkout of [Omarchy TV Remote](https://github.com/tcballard/omarchy-tv-remote) to build both trusted test programs. `--receiver` with `build/host/test-link` routes v2 frames through the shared controller bridge and its sibling `native-session` with fake SSH, private Wayland, a private bus and pipe-backed Linux key events. Use `native-session` directly to isolate the TV side. Never pass the installed receiver. The key-selection checks capture the requested actions. The TV fixture also reorders a programme list while returning through history and verifies visible focus and the next Right press. The masked text check sends real input to the isolated window. The optional landing check visits a public site in a disposable profile, sends only navigation keys and saves private screenshots. Inspect the captures to check actual rendering. A visible browser window does not establish consent, account access or programme playback.
+For browser tests, point `web` at the staged or installed helper with working media plugins. The recovery fixture checks a stalled first load, retry, stalled page resources during playback and repeated remote key events. It requires a free loopback port 8096, GStreamer tools, ffmpeg and xkbcli. Run `./build-native host` in a sibling checkout of [Omarchy TV Remote](https://github.com/tcballard/omarchy-tv-remote) to build both trusted test programs. `--receiver` with `build/host/test-link` routes v2 frames through the shared controller bridge and its sibling `native-session` with fake SSH, private Wayland, a private bus and pipe-backed Linux key events. Use `native-session` directly to isolate the TV side. Never pass the installed receiver. The key-selection checks capture the requested actions. The TV fixture also checks delivery of a trusted Down event with matching `key` and `code`, reorders a programme list while returning through history and verifies visible focus and the next Right press. Use `--receiver` for the physical keycode check. The masked text check sends real input to the isolated window. The optional landing check requires `xkbcli`, visits a public site in a disposable profile, sends only navigation keys by default and saves private screenshots. The native receiver test maps the verified Linux input frame onto the temporary Wayland seat with a US keymap. This keeps `KeyboardEvent.code` consistent with the arrow key. Synthetic key names alone can make Plex appear unresponsive. Inspect the captures to check actual rendering. A visible browser window does not establish consent, account access or programme playback.
 
 ```bash
 web="$HOME/.local/bin/streamhub-wpe"

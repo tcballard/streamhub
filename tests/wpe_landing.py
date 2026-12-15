@@ -19,7 +19,7 @@ from pathlib import Path
 
 from host_metrics import descendant_sample as sample, survivors_of
 from web_remote import NATIVE_PROGRAMS
-from wpe_wayland import remote_toggle, stop, until
+from wpe_wayland import evdev_key, stop, test_keymap, until
 
 SIZES = {
     "phone": "375x667",
@@ -107,14 +107,26 @@ def run(args, root, stack, out, identity, title):
     def key(name):
         if not focused():
             raise RuntimeError("private app focus lost")
+
+        def deliver(code):
+            evdev_key(root, display, call, code)
+
         if args.receiver and args.receiver.name in NATIVE_PROGRAMS:
             remote = {"Left": b"Left", "Right": b"Right", "Up": b"Up", "Down": b"Down",
                       "Escape": b"Back", "Menu": b"Back", "Return": b"Select"}
             if name in remote:
                 from web_remote import receiver_session
                 with receiver_session(args.receiver, root, env, app.pid) as wire:
-                    wire.navigate(remote[name])
+                    wire.navigate(remote[name], deliver=deliver)
                 return
+        # Use the same physical keys for the supervised keyboard checks,
+        # even on a page which consumes events with an unknown code.
+        codes = {"Left": 105, "Right": 106, "Up": 103, "Down": 108, "Tab": 15,
+                 "Escape": 1, "Return": 28, "Page_Up": 104, "Page_Down": 109,
+                 "BackSpace": 14, "XF86Back": 158}
+        if name in codes:
+            deliver(codes[name])
+            return
         call("wtype", "-s", "220", "-P", name, "-s", "60", "-p", name, "-s", "100")
 
     bus = spawn("dbus-daemon", "--session", "--nofork", "--address=" + env["DBUS_SESSION_BUS_ADDRESS"])
@@ -155,6 +167,7 @@ def run(args, root, stack, out, identity, title):
             else "inconclusive"
         )
         return {"status": status, "exit_code": response.returncode}
+    test_keymap(call)
     spawn("wtype", "-s", "900000" if args.walk else "96000")
     time.sleep(0.3)
     start = time.monotonic()
@@ -257,8 +270,9 @@ def run(args, root, stack, out, identity, title):
                     flags = int(wire.expect(rb"State Browser None ([0-9]+)")[1])
                     assert flags & 1, "remote playback unavailable"
                     wire.send(b"Play")
-                    assert wire.key() == 164 and focused(), "unexpected toggle or focus loss"
-                    remote_toggle(root, display, call, hold=False)
+                    code = wire.key()
+                    assert code == 164 and focused(), "unexpected toggle or focus loss"
+                    evdev_key(root, display, call, code)
                 time.sleep(.6)
             elif command == "search" and args.site == "iplayer" and args.receiver and control_state()["search"]:
                 from web_remote import insert_search
@@ -307,6 +321,8 @@ def run(args, root, stack, out, identity, title):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    if not __debug__:
+        parser.error("Python assertions must be enabled")
     parser.add_argument("binary", type=lambda p: Path(p).resolve())
     parser.add_argument("site", help="public web launcher from --list-providers")
     parser.add_argument("--out", required=True, type=lambda p: Path(p).resolve())

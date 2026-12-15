@@ -4,6 +4,41 @@ namespace web {
 // Spatial navigation can leave a button under a fixed header or notice.
 // Reveal only the focused item. The page and its choices remain intact.
 constexpr const char *kTvVisibleFocus = R"JS(
+// Some providers focus a whole dialog. WPE then searches outside the
+// dialog for a spatial neighbour. Let the first arrow enter its button
+// row. Never activate a choice or move focus out of a field.
+window.addEventListener('keydown', event => {
+  if (!event.isTrusted || event.defaultPrevented || event.repeat || event.isComposing ||
+      event.altKey || event.ctrlKey || event.metaKey || event.shiftKey || document.hidden ||
+      !['ArrowDown','ArrowUp','ArrowLeft','ArrowRight'].includes(event.key)) return;
+  const dialog = document.activeElement;
+  const modal = 'dialog[open], [aria-modal="true"]';
+  if (dialog !== event.target || !dialog?.matches(modal) || dialog.isContentEditable ||
+      dialog.hasAttribute('aria-activedescendant') ||
+      dialog.querySelector('input,textarea,select,iframe,[contenteditable],[aria-activedescendant],' +
+                           '[role="textbox"],[role="listbox"],[role="radiogroup"],[role="combobox"],' +
+                           '[role="slider"],[role="menu"],[role="tablist"]')) return;
+  // The visual order may be the reverse of DOM order. Only handle a
+  // single row and enter at its reading edge.
+  const rtl = getComputedStyle(dialog).direction === 'rtl';
+  let first, start, middle;
+  for (const button of dialog.querySelectorAll('button:enabled')) {
+    if (button.tabIndex < 0 || button.closest(modal) !== dialog ||
+        button.closest('[hidden],[inert],[aria-hidden="true"],[aria-disabled="true"]')) continue;
+    const r = button.getBoundingClientRect();
+    if (!r.width || !r.height || getComputedStyle(button).opacity === '0' ||
+        !button.contains(document.elementFromPoint(r.x + r.width/2, r.y + r.height/2)))
+      continue;
+    if (!first) middle = r.top + r.height / 2;
+    if (middle < r.top || middle > r.bottom) return;
+    const edge = rtl ? -r.right : r.left;
+    if (!first || edge < start) { first = button; start = edge; }
+  }
+  if (!first) return;
+  first.focus({preventScroll:true, focusVisible:true});
+  if (document.activeElement === first) event.preventDefault();
+});
+
 document.addEventListener('focusin', event => {
   const target = event.target;
   if (!(target instanceof Element)) return;
