@@ -1,6 +1,7 @@
 import QtQuick
 import QtQuick.Controls
 import QtWebEngine
+import OmarchyStreaming 1.0
 
 Rectangle {
     id: root
@@ -56,7 +57,7 @@ Rectangle {
         anchors.fill: parent
         url: root.serviceUrl
         backgroundColor: "#000000"
-        profile: webProfile
+        profile: StreamingProfile
         opacity: root.initialLoaded ? 1.0 : 0.0
         Behavior on opacity { NumberAnimation { duration: 180; easing.type: Easing.OutCubic } }
 

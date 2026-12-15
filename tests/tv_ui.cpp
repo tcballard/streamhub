@@ -637,6 +637,131 @@ private slots:
         }
     }
 
+    void sidebarNavigation() {
+        Translator translator(dir.filePath("language"));
+        Theme theme(dir.path());
+        Offline offline;
+        QTemporaryDir profile;
+        QVERIFY(profile.isValid());
+        Backend backend(nullptr, profile.filePath("history.json"), &offline);
+        auto preferences = [&](const QJsonObject &data) {
+            QFile settings(profile.filePath("services.json"));
+            QVERIFY(settings.open(QIODevice::WriteOnly | QIODevice::Truncate));
+            const auto bytes = QJsonDocument(data).toJson();
+            QCOMPARE(settings.write(bytes), bytes.size());
+        };
+        QJsonObject enabled;
+        for (const auto &app : backend.allServices()) enabled.insert(app.toMap()["id"].toString(), true);
+        QJsonArray extra;
+        for (int i = 0; i < 32; ++i)
+            extra.append(QJsonObject{{"id", QString("custom-site-%1").arg(i)}, {"name", QString("Site %1").arg(i)},
+                                     {"url", "https://media.invalid"}, {"badge", "TV"}, {"enabled", true}});
+        preferences({{"enabled", enabled}, {"custom", extra}});
+        backend.refreshProviderApps();
+        QCOMPARE(backend.services().size(), enabled.size() + extra.size());
+        QQmlApplicationEngine engine;
+        QSignalSpy warnings(&engine, &QQmlEngine::warnings);
+        load(engine, backend, theme, translator, false);
+        window->resize(640, 420);
+        QTRY_COMPARE(window->size(), QSize(640, 420));
+        QVERIFY(backend.parseSearchJson(results(1), "fixture"));
+        auto find = [&](const QString &name) { return visualChild(window->contentItem(), name); };
+        auto onManager = [&] {
+            const auto *button = find("manageApps");
+            return button && button->isVisible() && button->property("chosen").toBool();
+        };
+        auto focused = [&](const QString &name) {
+            const auto *item = find(name);
+            return item && item->isVisible() && item->property("focused").toBool();
+        };
+        auto revealed = [&](const QString &id) {
+            auto *view = find("railServices");
+            auto *row = find("rail-" + id);
+            if (!view || !row || !focused(row->objectName())) return false;
+            const auto y = row->mapToItem(view, QPointF()).y();
+            return y >= -0.5 && y + row->height() <= view->height() + 0.5;
+        };
+        press(Qt::Key_Left);
+        QTRY_VERIFY(revealed("youtube"));
+        QVERIFY(!find("rail-custom-site-31"));
+        press(Qt::Key_Down, 5);
+        QTRY_VERIFY(revealed("iplayer"));
+        shot("rail-iplayer");
+        press(Qt::Key_Down, 6);
+        QTRY_VERIFY(revealed("jellyfin"));
+        press(Qt::Key_Down, 32);
+        QTRY_VERIFY(revealed("custom-site-31"));
+        QVERIFY(!find("rail-youtube"));
+        QVERIFY(backend.setProviderApp("netflix", false));
+        QTRY_VERIFY(revealed("custom-site-31"));
+        press(Qt::Key_Up, 31);
+        QTRY_VERIFY(revealed("custom-site-0"));
+        press(Qt::Key_Down, 33);
+        QTRY_VERIFY(onManager());
+
+        // A CLI edit is picked up when the manager opens. The focused + action
+        // must follow the new end of the service list rather than its old index.
+        preferences({{"enabled", QJsonObject{{"netflix", false}, {"prime", false}}}});
+        press(Qt::Key_Return);
+        auto *menu = window->findChild<QObject *>("servicesModal");
+        QVERIFY(menu);
+        QTRY_VERIFY(menu->property("opened").toBool());
+        QTRY_COMPARE(backend.services().size(), 4);
+        press(Qt::Key_Escape);
+        QTRY_VERIFY(!menu->property("visible").toBool());
+        QTRY_VERIFY(onManager());
+        QCOMPARE(window->property("railIndex").toInt(), backend.services().size() + 1);
+        press(Qt::Key_Right);
+        QTRY_COMPARE(zone(), "grid");
+
+        window->resize(375, 667);
+        QTRY_VERIFY(window->property("compact").toBool());
+        press(Qt::Key_Left);
+        QTRY_VERIFY(focused("compactAction0"));
+        press(Qt::Key_Right, 2);
+        QTRY_VERIFY(focused("compactApps"));
+        shot("compact-apps-focus");
+        press(Qt::Key_Return);
+        QTRY_VERIFY(menu->property("opened").toBool());
+        press(Qt::Key_Escape);
+        QTRY_VERIFY(focused("compactApps"));
+        press(Qt::Key_Up);
+        QTRY_COMPARE(zone(), "grid");
+        press(Qt::Key_Down);
+        QTRY_VERIFY(focused("compactApps"));
+        press(Qt::Key_Left);
+        QTRY_VERIFY(focused("compactAction1"));
+        press(Qt::Key_Return);
+        QTRY_VERIFY(window->property("typing").toBool());
+        press(Qt::Key_Escape);
+        QTRY_VERIFY(focused("compactAction1"));
+        window->resize(768, 1024);
+        QTRY_VERIFY(!window->property("compact").toBool());
+        QTRY_VERIFY(onManager());
+        press(Qt::Key_Up, 2);
+        QTRY_VERIFY(revealed("iplayer"));
+
+        backend.setTvMode(true);
+        window->showNormal();
+        window->resize(1280, 720);
+        QTRY_COMPARE(window->size(), QSize(1280, 720));
+        preferences({{"enabled", enabled}, {"custom", extra}});
+        backend.refreshProviderApps();
+        QTRY_VERIFY(revealed("iplayer"));
+        press(Qt::Key_Down, 38);
+        QTRY_VERIFY(revealed("custom-site-31"));
+        shot("rail-tv-last");
+        press(Qt::Key_Down, 2);
+        QTRY_VERIFY(onManager());
+        preferences({});
+        backend.refreshProviderApps();
+        QTRY_VERIFY(onManager());
+        QCOMPARE(window->property("railIndex").toInt(), backend.services().size() + 1);
+        press(Qt::Key_Up, 2);
+        QTRY_VERIFY(revealed("iplayer"));
+        QVERIFY(warnings.isEmpty());
+    }
+
     void appManagerRoundTrip() {
         Translator translator(dir.filePath("language"));
         Theme theme(dir.path());
@@ -854,25 +979,82 @@ private slots:
         QTRY_VERIFY(menu->property("opened").toBool());
         press(Qt::Key_Down, n + 1);
         const QString title = QStringLiteral("Café & 東京");
-        auto enter = [this](const QString &value) {
+        auto type = [this](const QString &value) {
             QKeyEvent text(QEvent::KeyPress, Qt::Key_unknown, Qt::NoModifier, value);
             QCoreApplication::sendEvent(window, &text);
+        };
+        // Reach every cell using only directional events and Select. Do
+        // not call the QML input methods or write to the query property.
+        auto choose = [this](QObject *panel, int cell) {
+            const int current = panel->property("selection").toInt();
+            const int dy = cell / 10 - current / 10;
+            const int dx = cell % 10 - current % 10;
+            press(dy < 0 ? Qt::Key_Up : Qt::Key_Down, qAbs(dy));
+            press(dx < 0 ? Qt::Key_Left : Qt::Key_Right, qAbs(dx));
+            QCOMPARE(panel->property("selection").toInt(), cell);
             press(Qt::Key_Return);
         };
+        press(Qt::Key_Return);
+        QTRY_VERIFY(name->property("opened").toBool());
+        QVERIFY(!backend.searchActive());
+        type(QString(96, 'a'));
+        QCOMPARE(name->property("query").toString().size(), 96);
+        type("b");
+        QVERIFY(name->property("overLimit").toBool());
+        choose(name, 39);
+        QVERIFY(name->property("opened").toBool());
+        // Clear, Shift, T, V, Next.
+        for (int cell : {38, 40, 14, 33, 39}) choose(name, cell);
+        QTRY_VERIFY(address->property("opened").toBool());
+        QCOMPARE(menu->property("customName").toString(), "TV");
+        QVERIFY(name->property("query").toString().isEmpty());
+        QVERIFY(!backend.searchActive());
+        QCOMPARE(address->property("selection").toInt(), 10);
+        QVERIFY(!address->property("shifted").toBool());
+        for (int cell : {37, 54, 55, 56, 37, 54, 55, 56}) choose(address, cell);
+        QCOMPARE(address->property("query").toString(), "()*!,;");
+        choose(address, 38);
+        type(QString(8190, 'a'));
+        QCOMPARE(address->property("query").toString().size(), 8190);
+        choose(address, 1);
+        QVERIFY(address->property("overLimit").toBool());
+        choose(address, 39);
+        QVERIFY(address->property("opened").toBool());
+        choose(address, 29);
+        QCOMPARE(address->property("query").toString().size(), 8189);
+        QVERIFY(!address->property("overLimit").toBool());
+        press(Qt::Key_Escape);
+        QTRY_VERIFY(!address->property("visible").toBool());
+        QVERIFY(address->property("query").toString().isEmpty());
+        QCOMPARE(backend.allServices().size(), n);
+        const QString endpoint = QStringLiteral("https://[::1]/TV+2");
         for (const bool valid : {false, true}) {
             press(Qt::Key_Return);
             if (!valid) {
                 QTRY_VERIFY(name->property("opened").toBool());
-                enter(title);
+                QVERIFY(!name->property("shifted").toBool());
+                type(title);
+                press(Qt::Key_Return);
             }
             QTRY_VERIFY(address->property("opened").toBool());
             QCOMPARE(menu->property("customName").toString(), title);
             QVERIFY(menu->property("error").toString().isEmpty());
             QVERIFY(address->property("query").toString().isEmpty());
             QVERIFY(!backend.searchActive());
-            if (valid) shot("service-address");
-            enter(valid ? "https://test.invalid/watch?lang=en" : "file:///unsupported");
+            if (valid) {
+                shot("service-address");
+                // https:// [::1] / Shift T V + 2
+                for (int cell : {25, 14, 14, 19, 21, 41, 42, 42, 50, 41, 41, 0, 51, 42, 37, 14, 33, 52, 1})
+                    choose(address, cell);
+                QCOMPARE(address->property("query").toString(), endpoint);
+                choose(address, 39);
+            } else {
+                type("file:///unsupported");
+                press(Qt::Key_Return);
+            }
             QTRY_VERIFY(!address->property("visible").toBool());
+            QVERIFY(address->property("query").toString().isEmpty());
+            QVERIFY(!backend.searchActive());
             if (!valid) {
                 QCOMPARE(backend.allServices().size(), n);
                 QVERIFY(!menu->property("error").toString().isEmpty());
@@ -891,6 +1073,7 @@ private slots:
         {
             Backend reopened(nullptr, history, &offline);
             QCOMPARE(reopened.services().last().toMap()["name"].toString(), title);
+            QCOMPARE(reopened.services().last().toMap()["url"].toString(), endpoint);
         }
         press(Qt::Key_Escape);
         QTRY_VERIFY(!menu->property("visible").toBool());

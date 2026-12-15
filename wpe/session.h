@@ -36,8 +36,10 @@ public:
                 process.terminate();
                 return;
             }
-            if (!active.url.isEmpty()) process.write(active.url + '\n');
-            if (!active.dedicated()) process.closeWriteChannel();
+            if (!active.dedicated()) {
+                if (!active.url.isEmpty()) process.write(active.url + '\n');
+                process.closeWriteChannel();
+            }
         });
         QObject::connect(&process, &QProcess::errorOccurred, &process, [this](QProcess::ProcessError error) {
             if (error == QProcess::FailedToStart) finished(true);
@@ -66,6 +68,10 @@ public:
         if (process.state() == QProcess::Running && !stopping) allowReopen = true;
     }
 
+    bool dedicated() const {
+        return pending ? pending->dedicated() : !stopping && active.dedicated();
+    }
+
     void open(const QString &program, const QStringList &args, const QByteArray &url, Done done) {
         if (!stopping && active.url == url && active.args == args && active.program == program) {
             if (!allowReopen) return;
@@ -90,7 +96,7 @@ private:
         QStringList args;
         QByteArray url;
         Done done;
-        bool dedicated() const { return url.isEmpty() && args.contains("--provider"); }
+        bool dedicated() const { return args.contains("--provider"); }
     };
     Request active;
     std::optional<Request> pending;
@@ -106,8 +112,8 @@ private:
         // Dedicated providers read their endpoint privately by ID. Only
         // the original generic helper accepts a URL over its input pipe.
         auto args = active.args;
-        if (!active.url.isEmpty()) args << "--url-stdin";
         if (active.dedicated()) args << "--activate-stdin";
+        else if (!active.url.isEmpty()) args << "--url-stdin";
         process.start(active.program, args);
     }
 

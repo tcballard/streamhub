@@ -14,12 +14,24 @@ Popup {
     property bool remoteEditing: false
     enter: Transition {}
     exit: Transition {}
-    onClosed: remoteEditing = false
+    onClosed: {
+        remoteEditing = false
+        if (purpose !== TvSearch.Search) query = ""
+    }
     property string placeholder: qsTr("Search YouTube...")
-    property bool symbols: false
+    enum Purpose { Search, ServiceName, ServiceAddress }
+    property int purpose: TvSearch.Search
+    readonly property int maximumLength: purpose === TvSearch.ServiceName ? 96
+        : purpose === TvSearch.ServiceAddress ? 8190 : 192
+    property bool shifted: false
+    property bool overLimit: false
     property string query: ""
     property int selection: 0
-    readonly property var cells: ("1234567890QWERTYUIOPASDFGHJKL⌫ZXCVBNM␣×↵" + (symbols ? ".:/-_?=&%#" : "")).split("")
+    // Keep ten columns and the search, delete and clear positions stable.
+    // Addresses replace Space with Shift and expose the URI delimiters.
+    readonly property var cells: ("1234567890QWERTYUIOPASDFGHJKL⌫ZXCVBNM"
+        + (purpose === TvSearch.ServiceAddress ? "⇧×↵.:/-_?=&%#[]+~!,;'$@"
+           : purpose === TvSearch.ServiceName ? "␣×↵⇧.,-_&'!()" : "␣×↵")).split("")
     signal submit(string text)
     background: Rectangle {
         color: theme.background
@@ -28,6 +40,8 @@ Popup {
         border.width: 2
     }
     onOpened: {
+        shifted = false
+        overLimit = false
         selection = 10
         input.forceActiveFocus()
     }
@@ -35,21 +49,37 @@ Popup {
         const c = theme.foreground
         return Qt.rgba(c.r, c.g, c.b, alpha)
     }
+    function character(i) {
+        if (purpose === TvSearch.ServiceAddress && shifted && i >= 54 && i <= 56)
+            return "()*"[i - 54]
+        return shifted ? cells[i] : cells[i].toLowerCase()
+    }
     function appendText(text) {
-        if (text && !/[\x00-\x1f\x7f-\x9f\u2028\u2029]/.test(text) && query.length + text.length <= 192)
-            query += text
+        if (!text || /[\x00-\x1f\x7f-\x9f\u2028\u2029]/.test(text)) return
+        if (query.length + text.length > maximumLength) {
+            // A shortened address can lead to a different site. Require a
+            // correction instead of silently accepting the remaining prefix.
+            overLimit = purpose !== TvSearch.Search
+            return
+        }
+        overLimit = false
+        query += text
+    }
+    function erase(clear) {
+        overLimit = false
+        query = clear ? "" : backend.deleteLastCharacter(query)
     }
     function choose(i) {
         if (i < 0 || i >= cells.length) return
         selection = i
         if (i === 39) {
-            if (query.trim().length > 0) {
+            if (!overLimit && query.trim().length > 0) {
                 keyboard.submit(query.trim())
                 keyboard.close()
             }
-        } else if (i === 38) query = ""
-        else if (i === 29) query = backend.deleteLastCharacter(query)
-        else appendText(i === 37 ? " " : cells[i].toLowerCase())
+        } else if (i === 38 || i === 29) erase(i === 38)
+        else if (cells[i] === "⇧") shifted = !shifted
+        else appendText(cells[i] === "␣" ? " " : character(i))
     }
     contentItem: Item {
         id: input
@@ -65,11 +95,11 @@ Popup {
             case Qt.Key_Left: keyboard.selection += keyboard.selection % 10 === 0 ? 9 : -1; break
             case Qt.Key_Right: keyboard.selection += keyboard.selection % 10 === 9 ? -9 : 1; break
             case Qt.Key_Return: case Qt.Key_Enter: if (!event.isAutoRepeat) keyboard.choose(keyboard.remoteEditing ? 39 : keyboard.selection); break
-            case Qt.Key_Backspace: keyboard.query = backend.deleteLastCharacter(keyboard.query); break
+            case Qt.Key_Backspace: keyboard.erase(false); break
             default:
                 if (event.text.length > 0) {
                     keyboard.appendText(event.text)
-                    keyboard.selection = 39
+                    keyboard.selection = keyboard.overLimit ? 29 : 39
                 } else event.accepted = false
             }
         }
@@ -85,8 +115,12 @@ Popup {
         }
         Text {
             anchors { top: parent.top; right: parent.right; topMargin: 6 }
-            text: keyboard.selection === 29 ? qsTr("Delete") : keyboard.selection === 38 ? qsTr("Clear")
-                  : keyboard.selection === 37 ? qsTr("Space") : (keyboard.objectName === "tvSearch" ? qsTr("Search") : qsTr("Add")) + "  ↵"
+            text: keyboard.overLimit ? "> " + keyboard.maximumLength
+                  : keyboard.selection === 29 ? qsTr("Delete") : keyboard.selection === 38 ? qsTr("Clear")
+                  : keyboard.cells[keyboard.selection] === "⇧" ? (keyboard.shifted ? "ABC → abc" : "abc → ABC")
+                  : keyboard.selection === 37 ? qsTr("Space")
+                  : (keyboard.purpose === TvSearch.Search ? qsTr("Search")
+                    : keyboard.purpose === TvSearch.ServiceName ? qsTr("Next") : qsTr("Add")) + "  ↵"
             font.family: "monospace"
             font.pixelSize: 19
             color: theme.accent
@@ -108,11 +142,12 @@ Popup {
                     radius: 0
                     HoverHandler { id: pointer }
                     color: current ? theme.accent : pointer.hovered ? theme.colors.selection : keyboard.tint(0.055)
-                    border.color: current || (index === 39 && keyboard.query.trim()) ? theme.accent : keyboard.tint(0.24)
+                    border.color: current || (index === 39 && !keyboard.overLimit && keyboard.query.trim())
+                                  || (modelData === "⇧" && keyboard.shifted) ? theme.accent : keyboard.tint(0.24)
                     border.width: 2
                     Text {
                         anchors.centerIn: parent
-                        text: parent.modelData
+                        text: keyboard.purpose === TvSearch.Search ? parent.modelData : keyboard.character(parent.index)
                         color: parent.current ? theme.accentForeground : theme.foreground
                         font.family: "monospace"
                         font.pixelSize: Math.min(28, parent.height * 0.6)

@@ -276,14 +276,20 @@ int main(int argc, char *argv[]) {
     engine.rootContext()->setContextProperty("backend", &backend);
 #ifdef OMARCHY_HAS_WEBENGINE
     if (!offline && !benchmark && backend.webEngineAvailable()) {
-        auto *webProfile = new QQuickWebEngineProfile(&app);
-        webProfile->setStorageName(QStringLiteral("streamhub"));
-        webProfile->setOffTheRecord(false);
-        webProfile->setPersistentCookiesPolicy(QQuickWebEngineProfile::ForcePersistentCookies);
-        webProfile->setHttpUserAgent(
-            QStringLiteral("Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
-                           "(KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36"));
-        engine.rootContext()->setContextProperty("webProfile", webProfile);
+        // Creating the profile starts Chromium workers. Only the embedded
+        // pane needs them. Keep one profile across successive pane loads.
+        qmlRegisterSingletonType<QQuickWebEngineProfile>("OmarchyStreaming", 1, 0, "StreamingProfile",
+            [](QQmlEngine *, QJSEngine *) -> QObject * {
+                auto *profile = new QQuickWebEngineProfile(qApp);
+                QQmlEngine::setObjectOwnership(profile, QQmlEngine::CppOwnership);
+                profile->setStorageName(QStringLiteral("streamhub"));
+                profile->setOffTheRecord(false);
+                profile->setPersistentCookiesPolicy(QQuickWebEngineProfile::ForcePersistentCookies);
+                profile->setHttpUserAgent(
+                    QStringLiteral("Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
+                                   "(KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36"));
+                return profile;
+            });
     }
 #endif
     engine.load(QUrl("qrc:/Main.qml"));
@@ -305,10 +311,15 @@ int main(int argc, char *argv[]) {
         auto *window = playbackWindow;
         // A workspace change and the next D-Bus launch can arrive out of
         // order. Qt may still report an active window until the Wayland
-        // leave event arrives. Only that case needs the grace period. For
-        // a known inactive window, check after this event loop turn.
+        // leave event arrives. Treat the grace period as a deadline to
+        // observe that event, not a fixed delay before raising the window.
         auto *refocus = new QTimer(window);
         refocus->setSingleShot(true);
+        QObject::connect(window, &QWindow::activeChanged, refocus, [window, refocus] {
+            if (!refocus->isActive()) return;
+            if (window->isActive()) refocus->stop();
+            else refocus->start(0);
+        });
         QObject::connect(refocus, &QTimer::timeout, window, [window] {
             if (window->isActive() || !window->isVisible()) return;
             const auto pid = QString::number(QCoreApplication::applicationPid());
@@ -321,8 +332,8 @@ int main(int argc, char *argv[]) {
                     "app_id:" + QGuiApplication::desktopFileName()});
         });
         QObject::connect(mediaControl, &MediaControl::activateRequested, &backend, [window, &backend, refocus](bool resume) {
-            if (!backend.webEngineAvailable()) backend.closeWebService();
-            if (backend.tvMode()) window->showFullScreen();
+            backend.viewRaised();
+            if (backend.tvMode() && window->visibility() != QWindow::FullScreen) window->showFullScreen();
             else if (!window->isVisible() || window->visibility() == QWindow::Minimized) window->showNormal();
             window->requestActivate();
             if (QGuiApplication::platformName().startsWith("wayland")) {

@@ -1612,13 +1612,22 @@ void Backend::launchWebApp(const QString &id, const QString &url, bool dedicated
         else if (!name.isEmpty()) args << "--title" << QString("StreamHub — %1").arg(name);
         emit webNotice(name.isEmpty() ? tr("Opening web player…") : tr("Opening %1…").arg(name));
         m_externalServiceId = id;
-        m_wpe.open(wpe, args, dedicated ? QByteArray{} : target.toEncoded(), [this](bool failed) {
+        // Track the endpoint even for ID-based launches so reusing an ID
+        // after editing its address cannot reactivate the previous page.
+        // Dedicated WPE never receives this value through argv or stdin.
+        m_wpe.open(wpe, args, target.toEncoded(), [this](bool failed) {
             m_externalServiceId.clear();
             emit webNotice(failed ? tr("The web player stopped. Select the service to retry.") : QString());
         });
         return;
     }
 
+    // Custom addresses are private. External browser fallbacks would
+    // expose the whole URL through their process command line.
+    if (id.startsWith("custom-") || dedicated) {
+        emit webNotice(tr("Install the matching StreamHub launcher and player first."));
+        return;
+    }
     const QString cog = QStandardPaths::findExecutable("cog");
     if (!cog.isEmpty()) {
         QProcess::startDetached(cog, {"--platform=wl", "--bg-color=#000000", url});
@@ -2051,19 +2060,38 @@ void Backend::openService(const QString &id) {
         closeWebService();
         return;
     }
-    for (const QVariant &v : m_allServices) {
-        const QVariantMap svc = v.toMap();
-        if (svc.value("id").toString() != id)
-            continue;
+    const auto serviceForId = [this, &id]() -> QVariantMap {
+        for (const auto &item : std::as_const(m_allServices)) {
+            const auto service = item.toMap();
+            if (service.value("id").toString() == id) return service;
+        }
+        return {};
+    };
+    auto svc = serviceForId();
+    if (id.startsWith("custom-")) {
+        // A separate CLI can disable, remove or replace a service while
+        // the Hub is showing its old card. Validate again before opening
+        // even a Hub-only service or an already-running browser.
+        const auto previous = svc.value("url");
+        refreshProviderApps();
+        svc = serviceForId();
+        if (!m_servicesWritable || !svc.value("enabled").toBool() || svc.value("url") != previous) {
+            emit webNotice(m_providerError.isEmpty() ? tr("Review this app in Apps & accounts.") : m_providerError);
+            return;
+        }
+    }
+    if (!svc.isEmpty()) {
         const QString name = svc.value("name").toString();
         const QString url = svc.value("url").toString();
         // A published service has one web profile and window identity whether
         // launched from the Hub or from its icon. Check just this entry on
         // selection. Hub-only services keep their previous browser sessions.
-        const bool dedicated = svc.value("enabled").toBool() && !m_benchmark
-            && QFileInfo(QCoreApplication::applicationDirPath() + "/streamhub-wpe").isExecutable()
-            && m_launchers.visible({svc}).contains(id);
+        const bool dedicated = !m_benchmark && m_launchers.visible({svc}).contains(id);
         if (dedicated) {
+            if (!QFileInfo(QCoreApplication::applicationDirPath() + "/streamhub-wpe").isExecutable()) {
+                emit webNotice(tr("Install the matching StreamHub launcher and player first."));
+                return;
+            }
             if (!m_activeWebUrl.isEmpty()) closeWebService();
             launchWebApp(id, url, true);
         } else if (m_webEngineAvailable) {
@@ -2093,6 +2121,12 @@ void Backend::openYouTubeWeb() {
     } else {
         launchWebApp("youtube", "https://www.youtube.com");
     }
+}
+
+void Backend::viewRaised() {
+    // Raising the Hub is a focus change. A published provider retains
+    // its page until explicit closure, replacement or native playback.
+    if (!m_webEngineAvailable && !m_wpe.dedicated()) closeWebService();
 }
 
 void Backend::closeWebService() {

@@ -754,15 +754,28 @@ def main(args, root, cleanup):
     if args.hub_entry:
         from host_metrics import descendant_sample, survivors_of
         disable = prepare_entries(args.binary, root, env)
-        # This is the normal Hub window. Its screenshot mode suppresses
-        # public feeds and TLS warmup while the private display drives it.
         hub = args.binary.with_name("streamhub")
-        private = dict(env, QT_QPA_PLATFORM="wayland", QT_QUICK_BACKEND="software",
-                       OMARCHY_LOOK_SCREENSHOT=str(root/"exit.png"), OMARCHY_LOOK_DELAY_MS="75000")
-        process = sp.Popen([hub, "--tv"], env=private, cwd=root, stdin=sp.DEVNULL,
-                           stdout=sp.DEVNULL, stderr=sp.DEVNULL)
-        cleanup.callback(stop, process)
-        until(lambda: focused("streamhub"), "focused StreamHub", 12)
+        if args.hub_embedded:
+            # Simulate an existing Hub-only custom service in this disposable
+            # profile. The same address will use the embedded browser.
+            (Path(env["XDG_DATA_HOME"])/"applications"/(CUSTOM_APP + ".desktop")).unlink()
+            env["QT_QPA_PLATFORM"] = "wayland"
+            process = spawn(hub, "--tv")
+        elif args.hub_activation:
+            # The native player has no embedded WebEngine, like the small ARM
+            # build. Exercise the real single-owner protocol on a private bus.
+            env["QT_QPA_PLATFORM"] = "wayland"
+            process = spawn(hub.with_name("streamhub-youtube"), "--tv")
+            until(lambda: focused("org.omarchy.streamhub-youtube"), "focused native app", 12)
+            assert spawn("streamhub-open", "--hub").wait(7) == 0
+        else:
+            # Screenshot mode suppresses public feeds and TLS warmup.
+            private = dict(env, QT_QPA_PLATFORM="wayland", QT_QUICK_BACKEND="software",
+                           OMARCHY_LOOK_SCREENSHOT=str(root/"exit.png"), OMARCHY_LOOK_DELAY_MS="75000")
+            process = sp.Popen([hub, "--tv"], env=private, cwd=root, stdin=sp.DEVNULL,
+                               stdout=sp.DEVNULL, stderr=sp.DEVNULL)
+            cleanup.callback(stop, process)
+        assert until(lambda: focused("streamhub"), "focused StreamHub", 12)["pid"] == process.pid
 
         def manager():
             run("wtype", "-s", "300", "-M", "ctrl", "-k", "comma", "-m", "ctrl", "-s", "320")
@@ -775,6 +788,33 @@ def main(args, root, cleanup):
                 args.out.mkdir(parents=True, exist_ok=True, mode=0o700)
                 run("grim", str(args.out/("hub-" + label + ".png")))
 
+        if args.hub_embedded:
+            def workers(tree):
+                return [pid for pid, _ in tree
+                        if (Path("/proc")/str(pid)/"exe").resolve().name == "QtWebEngineProcess"]
+
+            manager()
+            down(12)
+            assert not workers(descendant_sample(process.pid)), "browser started before first embedded page"
+            for attempt in (1, 2):
+                key("Return")
+                wait_page("library", attempt)
+                until(lambda: painted((36, 68, 58)), "embedded library rendered")
+                assert focused("streamhub")["pid"] == process.pid
+                tree = descendant_sample(process.pid)
+                assert workers(tree)
+                capture("embedded-" + str(attempt))
+                key("Escape")
+                until(lambda: not painted((36, 68, 58)), "left embedded browser")
+                if attempt == 1:
+                    manager()
+            assert list(Path(env["XDG_DATA_HOME"]).glob("*/QtWebEngine/streamhub/**/Cookies"))
+            key("q")
+            assert process.wait(8) == 0
+            until(lambda: not windows() and not survivors_of(tree), "Hub and embedded workers exit")
+            print("PASS lazy embedded browser, persistent profile, two page opens and cleanup")
+            return
+
         manager()
         down(7)
         key("Right")
@@ -786,7 +826,8 @@ def main(args, root, cleanup):
         assert "Exec=streamhub-open --provider twitch" in entry.read_text().splitlines()
         capture("after")
         key("Return")
-        until(lambda: not entry.exists(), "TV action removed the launcher")
+        until(lambda: entry.is_file() and "Hidden=true" in entry.read_text().splitlines(),
+              "TV action hid the launcher until it is explicitly added again")
         down(5)
         capture("custom")
         key("Return")
@@ -810,8 +851,11 @@ def main(args, root, cleanup):
         assert seen == ["/seen-library", "/seen-episode"]
         # Keep both surfaces together so Back can uncover the Hub without
         # a manual workspace change after WebKit exits.
-        run("swaymsg", '[app_id="^streamhub$"] focus')
-        until(lambda: any(w["app_id"] == "streamhub" and w["focused"] for w in windows()),
+        if args.hub_activation:
+            assert spawn("streamhub-open", "--hub").wait(7) == 0
+        else:
+            run("swaymsg", '[app_id="^streamhub$"] focus')
+        until(lambda: any(w["app_id"] == "streamhub" and w["focused"] and w["pid"] == process.pid for w in windows()),
               "backgrounded the web player")
         manager()
         key("Return")
@@ -1117,6 +1161,11 @@ if __name__ == "__main__":
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--hub-entry", action="store_true",
                       help="drive Apps & accounts in a real Hub window on a private TV display")
+    hub_mode = parser.add_mutually_exclusive_group()
+    hub_mode.add_argument("--hub-activation", action="store_true",
+                          help="with --hub-entry, raise the Hub via D-Bus and allow public feeds")
+    hub_mode.add_argument("--hub-embedded", action="store_true",
+                          help="with --hub-entry, check lazy Qt WebEngine and allow public feeds")
     mode.add_argument("--custom-entry", action="store_true",
                       help="generate and exercise custom and Jellyfin desktop entries on loopback only")
     mode.add_argument("--audio-focus", action="store_true", help="check TV audio focus with a mock MPRIS peer")
@@ -1124,6 +1173,8 @@ if __name__ == "__main__":
     mode.add_argument("--recovery", action="store_true",
                       help="also exercise the 20-second launch deadline and sustained playback using ffmpeg")
     args = parser.parse_args()
+    if (args.hub_activation or args.hub_embedded) and not args.hub_entry:
+        parser.error("Hub activation and embedded checks require --hub-entry")
     if args.hub_entry and (args.form != "tv" or args.receiver):
         parser.error("--hub-entry uses the TV form with local input")
     if args.audio_focus and args.form != "tv":

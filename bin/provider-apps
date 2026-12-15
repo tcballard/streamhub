@@ -19,6 +19,9 @@ import tempfile
 PROVIDERS = ("youtube", "iplayer")
 BASE = ("bin/streamhub", "bin/streamhub-wpe")
 HUB = ("share/applications/streamhub.desktop", "share/icons/hicolor/scalable/apps/streamhub.svg")
+# Exact pre-dispatcher StreamHub shortcut (Exec=streamhub %f). Even a
+# one-byte edit or a different permission mode remains user-owned.
+LEGACY_HUB = dict(digest="da0ab20342a865c7ca39a8ae870a2123cab6531f936b69c416e310892b4e06cb", mode=0o644)
 ENTRIES = ("bin/streamhub-youtube", "bin/streamhub-open") + tuple(
     f"share/{sub}/org.omarchy.streamhub-{provider}.{suffix}"
     for provider in PROVIDERS
@@ -464,10 +467,13 @@ def install_files(data, launchers_only, full_tv, check):
     for name in data["files"]:
         new = snapshot(HERE/name)
         require(new and new == data["files"][name], f"Package verification failed for {name}")
-        if name in keep:
+        if name in keep and name != HUB[0]:
             continue
         old = snapshot(PREFIX/name)
-        if name.startswith("share/"):
+        if name in keep:
+            if old != LEGACY_HUB:
+                continue
+        elif name.startswith("share/"):
             require(old is None, f"Concurrent edit to {name}")
         if name.startswith("bin/"):
             require(new["mode"] == 0o755, f"Expected an executable program for {name}")

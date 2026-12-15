@@ -51,7 +51,41 @@ ApplicationWindow {
         railReturn = focusZone
         focusZone = "rail"
     }
+    function leaveRail() {
+        focusZone = railReturn === "history" && historyItems.length ? "history" :
+                    railReturn === "categories" ? "categories" : hasResults ? "grid" : "hero"
+        if (focusZone === "grid" && selectedIndex < 0) selectedIndex = 0
+    }
+    property int compactIndex: 0
+    function activateCompact(index) {
+        compactIndex = index
+        if (index === 2) servicesModal.open()
+        else if (index === 3) openControlCenter()
+        else {
+            backend.closeWebService()
+            if (index === 1) openSearch()
+            else {
+                focusZone = hasResults ? "grid" : "hero"
+                browseRoot.item.forceActiveFocus()
+            }
+        }
+    }
     property int railIndex: 0
+    // Keep the selected provider or fixed action when the manager reloads
+    // preferences, including edits made by another process.
+    property var railIds: []
+    function syncRail() {
+        const ids = backend.services.map(s => s.id)
+        if (railIds.length && railIndex >= 0) {
+            if (railIndex >= railIds.length) railIndex += ids.length - railIds.length
+            else {
+                const index = ids.indexOf(railIds[railIndex])
+                railIndex = index >= 0 ? index : Math.min(railIndex, ids.length - 1)
+            }
+        }
+        railIds = ids
+    }
+    Component.onCompleted: syncRail()
     property int catIndex: 0
     property int historyIndex: 0
     // Keep completed plays in the user's history, but offer only unfinished
@@ -96,6 +130,7 @@ ApplicationWindow {
     }
     Connections {
         target: backend
+        function onServicesChanged() { win.syncRail() }
         function onRemoteEditing(active) {
             tvSearch.remoteEditing = active && backend.searchActive
         }
@@ -284,9 +319,10 @@ ApplicationWindow {
         win.dpadUsed()
         if (win.standalone) { browseRoot.item.activate(); return }
         if (win.focusZone === "rail") {
+            if (win.compact) { win.activateCompact(win.compactIndex); return }
             if (win.railIndex >= 0 && win.railIndex < backend.services.length)
                 win.activateService(backend.services[win.railIndex].id)
-            else if (backend.tvMode) {
+            else {
                 if (win.railIndex === -1) win.openSearch()
                 else if (win.railIndex === backend.services.length) win.openControlCenter()
                 else if (win.railIndex === backend.services.length + 1) servicesModal.open()
@@ -529,7 +565,9 @@ ApplicationWindow {
                 } else win.seekBy(-5)
                 return
             }
-            if (win.focusZone === "grid") {
+            if (win.focusZone === "rail" && win.compact) {
+                win.compactIndex = Math.max(0, win.compactIndex - 1)
+            } else if (win.focusZone === "grid") {
                 const cols = win.gridColumns()
                 if (win.selectedIndex <= 0 || (win.selectedIndex % cols) === 0) {
                     win.enterRail()
@@ -566,11 +604,8 @@ ApplicationWindow {
                 return
             }
             if (win.focusZone === "rail") {
-                win.focusZone = win.railReturn === "history" && win.historyItems.length ? "history" :
-                                win.railReturn === "categories" ? "categories" :
-                                backend.results.length > 0 ? "grid" : "hero"
-                if (win.focusZone === "grid" && win.selectedIndex < 0)
-                    win.selectedIndex = 0
+                if (win.compact) win.compactIndex = Math.min(3, win.compactIndex + 1)
+                else win.leaveRail()
             } else if (win.focusZone === "categories") {
                 win.catIndex = Math.min(win.categories.length - 1, win.catIndex + 1)
             } else if (win.focusZone === "history") {
@@ -593,7 +628,8 @@ ApplicationWindow {
                 return
             }
             if (win.focusZone === "rail") {
-                win.railIndex = Math.max(backend.tvMode ? -1 : 0, win.railIndex - 1)
+                if (win.compact) win.leaveRail()
+                else win.railIndex = Math.max(-1, win.railIndex - 1)
             } else if (win.focusZone === "grid") {
                 const cols = win.gridColumns()
                 if (win.selectedIndex < cols) {
@@ -623,7 +659,7 @@ ApplicationWindow {
                 return
             }
             if (win.focusZone === "rail") {
-                win.railIndex = Math.min(backend.services.length + (backend.tvMode ? 2 : -1), win.railIndex + 1)
+                if (!win.compact) win.railIndex = Math.min(backend.services.length + 2, win.railIndex + 1)
             } else if (win.focusZone === "categories") {
                 win.focusZone = !win.tvGrid ? "hero" : win.historyItems.length ? "history" : "grid"
             } else if (win.focusZone === "hero") {
@@ -639,7 +675,10 @@ ApplicationWindow {
                     if (win.selectedIndex < 0) win.selectedIndex = 0
                 }
             } else if (win.focusZone === "grid" && backend.results.length > 0) {
-                if (backend.tvMode && (Math.floor(win.selectedIndex / win.gridColumns()) + 1) * win.gridColumns() >= backend.results.length) return
+                if ((Math.floor(win.selectedIndex / win.gridColumns()) + 1) * win.gridColumns() >= backend.results.length) {
+                    if (win.compact) { win.enterRail(); return }
+                    if (backend.tvMode) return
+                }
                 win.selectedIndex = Math.min(backend.results.length - 1, win.selectedIndex + win.gridColumns())
                 resultsGrid.positionViewAtIndex(win.selectedIndex, GridView.Contain)
             }
@@ -681,6 +720,8 @@ ApplicationWindow {
                 browseRoot.item.back()
             } else if (win.focusZone !== "rail") {
                 win.enterRail()
+            } else if (win.compact) {
+                win.leaveRail()
             } else if (backend.tvMode) {
                 Qt.quit()
             } else if (win.visibility === Window.FullScreen && !backend.tvMode) {
@@ -1206,9 +1247,12 @@ ApplicationWindow {
         function provider(svc) {
             const added = backend.providerApps.indexOf(svc.id) >= 0
             const youtube = svc.id === "youtube"
+            const custom = svc.custom
             const change = enabled => {
-                if (backend.setProviderApp(svc.id, enabled))
+                if (backend.setProviderApp(svc.id, enabled)) {
                     win.railIndex = backend.services.length + 1
+                    if (custom) column = enabled ? 1 : 0
+                }
             }
             const actions = [
                 {label: youtube ? qsTr("Home") : qsTr("Open"),
@@ -1229,6 +1273,9 @@ ApplicationWindow {
             })
             else if (svc.enabled && !added)
                 actions.push({label: qsTr("Hide in hub"), run: () => { change(false); column = 1 }})
+            // Hiding a saved address takes away Open. Keep the toggle
+            // selected so another Select cannot fall through to Forget.
+            if (custom && !svc.enabled) actions.shift()
             if (actions.length === 3) actions[2].minWidth = 136
             return {label: svc.name, installed: added, badge: svc.badge, icon: svc.icon,
                 trailing: actions.length === 2 ? 144 : 0, actions: actions}
@@ -1264,6 +1311,7 @@ ApplicationWindow {
     TvSearch {
         id: nameInput
         objectName: "serviceName"
+        purpose: TvSearch.ServiceName
         placeholder: qsTr("Name (e.g. Plex)")
         onSubmit: text => {
             tvServices.customName = text
@@ -1274,9 +1322,8 @@ ApplicationWindow {
     TvSearch {
         id: addressInput
         objectName: "serviceAddress"
+        purpose: TvSearch.ServiceAddress
         placeholder: qsTr("https://...")
-        symbols: true
-        onClosed: query = ""
         onSubmit: text => {
             if (backend.addCustomService(tvServices.customName, text)) {
                 win.railIndex = backend.services.length + 1

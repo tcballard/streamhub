@@ -4,6 +4,33 @@ The XPS now raises an existing YouTube window without loading another Qt and mpv
 
 The Apple TV HD was offline. All times below come from the XPS. [Build, install, test and roll back](provider-apps.md) · [Earlier measurements and compatibility](provider-validation.md)
 
+## Hub startup and memory
+
+The combined StreamHub launcher now uses `streamhub-open --hub`. On a private 1280 × 720 Sway display with Intel rendering on the XPS, the Hub used **one process instead of four** before opening an embedded page. The change delays Qt WebEngine profile creation until the first embedded page. Published WPE apps and native YouTube do not need that profile. The ARM TV build already omits Qt WebEngine.
+
+Three launches per version used fresh signed-out profiles. Three seconds after the window appeared, total proportional memory across the app and its children was 196–198 MiB with immediate profile creation and 102–107 MiB with lazy creation. Median PSS fell from **198 MiB to 106 MiB**. The two final focus-test builds mapped a new window in 426 and 429 ms. Mapping excludes feed completion, and system file caches were warm. A loopback page test verified no Qt WebEngine workers before opening the page, two visible page loads, the persistent profile and worker cleanup.
+
+Each row below compares 12 alternating pairs of direct and shortcut commands against the same running Hub. The settled test waits 180 ms after leaving the workspace, before starting the clock. The rapid test sends the new request immediately after confirming an empty workspace. The capture includes the launch command, refocusing and observing a changed part of the screen. No physical remote or panel was involved.
+
+| Hub action | Direct median | Shortcut median | Shortcut maximum |
+|---|---:|---:|---:|
+| Settled command exit | 103.33 ms | 7.62 ms | 11.78 ms |
+| Settled launcher CPU | 100.97 ms | 6.36 ms | 10.61 ms |
+| Settled captured frame | 112.24 ms | 27.92 ms | 36.97 ms |
+| Rapid launcher CPU | 100.00 ms | 4.15 ms | 4.65 ms |
+| Rapid captured frame | 112.52 ms | 108.72 ms | 110.83 ms |
+
+The shortcut saved over 10× in launcher CPU time. Settled visual return was about 4× faster. **Rapid return still exceeded 100 ms.** When a launch arrives before Wayland reports that the window lost focus, the app now handles that event immediately within the existing grace period. Earlier rapid shortcut runs could take about 200 ms. The same owner survived all reopens and exited after the test.
+
+```bash
+out=$(mktemp -d)
+for delay in 0 180; do
+    python3 -B tests/provider_wayland.py "$HOME/.local/bin" --form tv \
+        --desktop-entries --hub-only --render-node /dev/dri/renderD128 \
+        --reopen-cycles 12 --reopen-settle-ms "$delay" --out "$out/hub-$delay"
+done
+```
+
 ## Reopening an existing app
 
 The comparison uses a private 1280 × 720 Sway display, Intel rendering, an isolated D-Bus session, disposable signed-out profiles and the real desktop files. Times are in milliseconds. The ratio divides the previous median by the new median. The 95th percentile uses the nearest rank. Small sample sizes limit precision.

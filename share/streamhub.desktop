@@ -2,7 +2,8 @@
 Type=Application
 Name=StreamHub
 Comment=Fast, theme-native streaming hub for Omarchy desktop and TV
-Exec=streamhub %f
+Exec=streamhub-open --hub
+TryExec=streamhub-open
 Icon=streamhub
 Terminal=false
 Categories=AudioVideo;Video;Player;

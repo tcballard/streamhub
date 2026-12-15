@@ -144,12 +144,14 @@ def main(build, sdk):
                     exercise(PerApp(name), build / "streamhub", [], env, ("app", False, False), 0)
                     exercise(Legacy(name), build / "streamhub", tv, env, ("legacy", True), 0)
                 launcher = build / "streamhub-open"
-                for owner, code in ((PerApp, 0), (SlowApp, 1)):
-                    exercise(owner(name), launcher, ["--youtube"], env, ("app", True, False), code, prefix)
-                if not sdk:  # The fallback exec needs a native kernel for its target ELF.
-                    exercise(Legacy(name), launcher, ["--youtube"], env, ("legacy", False), 0)
+                for flag, youtube in (("--youtube", True), ("--hub", False)):
+                    for owner, code in ((PerApp, 0), (SlowApp, 1)):
+                        exercise(owner(name), launcher, [flag], env, ("app", youtube, False), code, prefix)
+                    if not sdk:  # The fallback exec needs a native kernel for its target ELF.
+                        exercise(Legacy(name), launcher, [flag], env, ("legacy", False), 0)
                 for args in ([], ["--provider", "youtube"], ["--provider", "unknown"],
-                             ["--youtube", "--resume-latest"], ["--provider", "iplayer", "extra"]):
+                             ["--youtube", "--resume-latest"], ["--hub", "--youtube"],
+                             ["--provider", "iplayer", "extra"]):
                     result = sp.run([*prefix, launcher, *args], env=env, capture_output=True, timeout=4)
                     assert result.returncode == 2, args
                 web(launcher, env, prefix)

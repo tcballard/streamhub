@@ -15,7 +15,7 @@ streamhub apps import examples/library.json
 streamhub apps disable twitch
 ```
 
-Each icon starts the player on demand. There is no resident manager or background player per provider. See the [setup, app definitions and rollback guide](docs/provider-apps.md), [app switching measurements](docs/provider-performance.md) and [compatibility matrix](docs/provider-validation.md).
+Each icon starts its player on demand. The Hub and YouTube share one native process. Published web apps use WPE. On supported desktops, the embedded browser starts only when you open a Hub-only page. See the [setup, app definitions and rollback guide](docs/provider-apps.md), [Hub memory and app switching measurements](docs/provider-performance.md) and [compatibility matrix](docs/provider-validation.md).
 
 ## Features
 

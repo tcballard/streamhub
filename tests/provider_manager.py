@@ -181,7 +181,24 @@ class Manager(unittest.TestCase):
                 before = snapshot(self.settings)
                 self.assertEqual(self.apps("disable", key), hidden)
                 self.assertEqual(snapshot(self.settings), before)
-                self.assertFalse(self.entry(key).exists() or self.icon(key).exists())
+                self.check_entry(key, hidden=True)
+                self.assertFalse(self.icon(key).exists())
+
+    def test_visibility_reads_only_main_group(self):
+        key = "twitch"
+        self.apps("enable", key)
+        path = self.entry(key)
+        original = path.read_bytes()
+        command = b"Exec=streamhub-open --provider twitch"
+        for data in (original + b"Hidden = true\n", original + b"NoDisplay= true\n",
+                     original.replace(command, b"Exec=another-app") + b"\n[Desktop Action TV]\n" + command + b"\n"):
+            put(path, data)
+            before = snapshot(path)
+            self.assertFalse(self.apps("list")[key]["enabled"])
+            self.apps("disable", key, status=1)
+            self.assertEqual(before, snapshot(path))
+        put(path, original.replace(b"Exec=", b"Exec = ").replace(b"\n", b"\r\n"))
+        self.assertTrue(self.apps("list")[key]["enabled"])
 
     def test_missing_companions_never_publish_broken_apps(self):
         private = self.home/".local/bin"
@@ -199,7 +216,8 @@ class Manager(unittest.TestCase):
         (private/"streamhub-wpe").chmod(0o600)
         self.assertFalse(self.apps("disable", "iplayer")["iplayer"]["enabled"])
         self.apps("enable", "iplayer", status=1)
-        self.assertFalse(self.entry("iplayer").exists() or self.icon("iplayer").exists())
+        self.check_entry("iplayer", hidden=True)
+        self.assertFalse(self.icon("iplayer").exists())
 
     def test_custom_import_reimport_and_collisions(self):
         key = "custom-library-2"
@@ -411,6 +429,26 @@ class Manager(unittest.TestCase):
             path = self.entry(key)
             self.assertEqual((stage/path.relative_to("/")).read_bytes(), (ROOT/"share"/path.name).read_bytes())
         self.assertEqual(snapshot(*files), previous)
+
+    def test_hidden_before_package_upgrade(self):
+        default = self.base/"default"
+        full = self.base/"full"
+        for stage, flags in ((default, []), (full, ["--all-providers"])):
+            self.invoke(ROOT/"bin/provider-apps", "stage", "--build", BUILD, "--out", stage, *flags)
+        self.invoke(default/"provider-apps", "install")
+        self.program = self.home/".local/bin/streamhub"
+        key = "jellyfin"
+        self.assertTrue(self.apps("enable", key)[key]["enabled"])
+        self.assertFalse(self.apps("disable", key)[key]["enabled"])
+        self.check_entry(key, hidden=True)
+        mask = snapshot(self.entry(key))
+        self.invoke(full/"provider-apps", "install")
+        self.assertEqual(mask, snapshot(self.entry(key)))
+        rows = self.apps("list")
+        self.assertTrue(rows["plex"]["enabled"])
+        self.assertFalse(rows[key]["enabled"] or rows[key]["inHub"])
+        self.assertTrue(self.apps("enable", key)[key]["enabled"])
+        self.check_entry(key)
 
     def test_packaged_opt_out_upgrade_and_rollback(self):
         stage = self.base/"package"

@@ -53,6 +53,7 @@ with tempfile.TemporaryDirectory() as d:
     code = command('install')
     assert code.startswith('update-') and app.is_file()
     assert hub.read_bytes() == (root/'share/streamhub.desktop').read_bytes()
+    assert b"Exec=streamhub-open --hub\nTryExec=streamhub-open\n" in hub.read_bytes()
     assert hub_icon.read_bytes() == (root/'share/streamhub.svg').read_bytes()
     assert "Exec=streamhub-open --youtube\n" in app.read_text()
     assert (prefix/'bin/streamhub-open').read_bytes() == (data.build/'streamhub-open').read_bytes()
@@ -103,6 +104,22 @@ with tempfile.TemporaryDirectory() as d:
     command('install',fail=True)
     assert existing.read_bytes() == b'previous' and unrelated.read_bytes() == b'unrelated desktop'
     app.unlink()
+    # Update the old package's exact Hub command only. Both content and
+    # permissions are restored, including on the normal rollback path.
+    new = (root/'share/streamhub.desktop').read_bytes()
+    old = new.replace(b"Exec=streamhub-open --hub\nTryExec=streamhub-open\n", b"Exec=streamhub %f\n")
+    for content, mode, replace in ((old, 0o644, True), (old, 0o600, False),
+                                   (old+b"Hidden=true\n", 0o644, False)):
+        hub.write_bytes(content)
+        hub.chmod(mode)
+        ticket = command('install')
+        assert hub.read_bytes() == (new if replace else content)
+        assert command('install') == 'verified'
+        command('rollback', ticket)
+        assert hub.read_bytes() == content and hub.stat().st_mode & 0o777 == mode
+        assert not app.exists() and existing.read_bytes() == b'previous'
+        hub.unlink()
+    print("PASS exact Hub shortcut upgrade, rollback, local edits and permissions")
     (package/'bin/streamhub-wpe').write_bytes(b'changed')
     command('install',fail=True)
     assert existing.read_bytes() == b'previous' and not app.exists()

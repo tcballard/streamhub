@@ -802,9 +802,15 @@ Item {
                     Layout.preferredWidth: 1
                     padding: 0
                     text: modelData
-                    readonly property bool selected: index === 0 ? !host.typing && !backend.activeWebUrl.length
+                    readonly property bool focused: host.focusZone === "rail" && index === host.compactIndex && !host.typing
+                    readonly property bool selected: host.focusZone === "rail" && !host.typing ? focused
+                        : index === 0 ? !host.typing && !backend.activeWebUrl.length
                         : index === 1 ? searchField.activeFocus : index === 2 ? host.servicesModal.visible : host.controlCenter.visible
-                    background: Rectangle { color: nav.down || nav.hovered || nav.visualFocus ? theme.colors.selection : "transparent" }
+                    background: Rectangle {
+                        color: nav.down || nav.hovered || nav.visualFocus ? theme.colors.selection : "transparent"
+                        border.width: nav.focused ? host.focusBorder : 0
+                        border.color: theme.accent
+                    }
                     contentItem: Label {
                         objectName: "caption-" + nav.objectName
                         text: nav.text
@@ -815,15 +821,7 @@ Item {
                         verticalAlignment: Text.AlignVCenter
                         elide: Text.ElideRight
                     }
-                    onClicked: {
-                        if (index === 2) host.servicesModal.open()
-                        else if (index === 3) host.openControlCenter()
-                        else {
-                            backend.closeWebService()
-                            if (index === 1) host.openSearch()
-                            else browseRoot.forceActiveFocus()
-                        }
-                    }
+                    onClicked: host.activateCompact(index)
                 }
             }
         }
@@ -864,7 +862,7 @@ Item {
                 Layout.preferredHeight: railLayout.shortRail ? 36 : 44
                 radius: backend.tvMode ? 0 : (Math.min(12, theme.radius > 0 ? theme.radius : 10))
                 color: navSearchMouse.containsMouse || searchField.activeFocus ? theme.colors.selection : "transparent"
-                readonly property bool chosen: backend.tvMode && host.focusZone === "rail" && host.railIndex === -1
+                readonly property bool chosen: host.focusZone === "rail" && host.railIndex === -1
                 border.width: chosen ? host.focusBorder : 0
                 border.color: theme.accent
                 ToolTip.visible: navSearchMouse.containsMouse || (chosen && !host.typing)
@@ -901,109 +899,108 @@ Item {
             }
 
             // Keep the fixed actions available even with every provider enabled.
-            Flickable {
+            ListView {
                 id: serviceScroll
+                objectName: "railServices"
+                readonly property int rowHeight: railLayout.shortRail ? 40 : 46
                 Layout.fillWidth: true
-                Layout.preferredHeight: serviceColumn.implicitHeight
+                Layout.preferredHeight: Math.max(0, count * (rowHeight + spacing) - spacing)
                 Layout.maximumHeight: Math.max(46, railLayout.height - (railLayout.shortRail ? 172 : 226))
-                contentHeight: serviceColumn.implicitHeight
+                model: navRail.visible ? backend.services : []
+                spacing: railLayout.spacing
+                currentIndex: -1
+                keyNavigationEnabled: false
+                cacheBuffer: rowHeight + spacing
                 clip: true
                 boundsBehavior: Flickable.StopAtBounds
                 function reveal() {
-                    const target = serviceRepeater.itemAt(host.railIndex)
-                    if (!target || !backend.tvMode || host.focusZone !== "rail") return
-                    contentY = Math.max(0, Math.min(target.y, Math.max(contentY, target.y + target.height - height)))
+                    if (host.focusZone === "rail" && host.railIndex >= 0 && host.railIndex < count)
+                        positionViewAtIndex(host.railIndex, ListView.Contain)
                 }
                 onHeightChanged: Qt.callLater(reveal)
+                onModelChanged: Qt.callLater(reveal)
                 Connections {
                     target: host
-                    function onRailIndexChanged() { serviceScroll.reveal() }
-                    function onFocusZoneChanged() { serviceScroll.reveal() }
+                    function onRailIndexChanged() { Qt.callLater(serviceScroll.reveal) }
+                    function onFocusZoneChanged() { Qt.callLater(serviceScroll.reveal) }
                 }
-                ColumnLayout {
-                    id: serviceColumn
+                delegate: Item {
+                    id: svcBtn
+                    required property var modelData
+                    required property int index
+                    objectName: "rail-" + modelData.id
+                    readonly property bool active: backend.activeServiceId === modelData.id
+                    readonly property bool focused: host.focusZone === "rail" && host.railIndex === index
                     width: serviceScroll.width
-                    spacing: railLayout.spacing
-                    Repeater {
-                        id: serviceRepeater
-                        model: navRail.visible ? backend.services : []
-                        delegate: Rectangle {
-                            id: svcBtn
-                            required property var modelData
-                            required property int index
-                            readonly property bool active: backend.activeServiceId === modelData.id
-                            readonly property bool focused: host.focusZone === "rail" && host.railIndex === index
-                            Layout.alignment: Qt.AlignHCenter
-                            Layout.preferredWidth: 50
-                            Layout.preferredHeight: railLayout.shortRail ? 40 : 46
-                            radius: backend.tvMode ? 0 : (Math.min(12, theme.radius > 0 ? theme.radius : 10))
-                            color: active || focused || svcMouse.containsMouse ? theme.colors.selection : "transparent"
-                            border.width: focused ? host.focusBorder : 0
-                            border.color: theme.accent
-                            scale: backend.tvMode ? 1 : (focused ? 1.08 : 1.0)
-                            Behavior on scale { NumberAnimation { duration: 110; easing.type: Easing.OutCubic } }
-                            ToolTip.visible: svcMouse.containsMouse || (backend.tvMode && focused && !host.typing)
-                            ToolTip.text: backend.tvMode && modelData.id === "youtube" ? qsTr("Open YouTube in browser") : modelData.name
+                    height: serviceScroll.rowHeight
+                    ToolTip.visible: svcMouse.containsMouse || (focused && !host.typing)
+                    ToolTip.text: backend.tvMode && modelData.id === "youtube" ? qsTr("Open YouTube in browser") : modelData.name
 
-                            Rectangle {
-                                visible: svcBtn.active
-                                anchors.left: parent.left
-                                anchors.leftMargin: -11
-                                anchors.verticalCenter: parent.verticalCenter
-                                width: 4
-                                height: 24
-                                radius: backend.tvMode ? 0 : 2
-                                color: theme.accent
-                            }
+                    Rectangle {
+                        anchors.centerIn: parent
+                        width: 50
+                        height: parent.height
+                        radius: backend.tvMode ? 0 : (Math.min(12, theme.radius > 0 ? theme.radius : 10))
+                        color: svcBtn.active || svcBtn.focused || svcMouse.containsMouse ? theme.colors.selection : "transparent"
+                        border.width: svcBtn.focused ? host.focusBorder : 0
+                        border.color: theme.accent
+                    }
+                    Rectangle {
+                        visible: svcBtn.active
+                        anchors.left: parent.left
+                        anchors.verticalCenter: parent.verticalCenter
+                        width: 4
+                        height: 24
+                        radius: backend.tvMode ? 0 : 2
+                        color: theme.accent
+                    }
 
-                            Image {
-                                anchors.centerIn: parent
-                                width: 40
-                                height: 22
-                                visible: svcBtn.modelData.icon && svcBtn.modelData.icon.length > 0
-                                source: (svcBtn.modelData.icon && svcBtn.modelData.icon.length > 0)
-                                        ? backend.themedIcon(svcBtn.modelData.icon,
-                                                             (svcBtn.active || svcMouse.containsMouse) ? theme.accent : theme.foreground,
-                                                             theme.background)
-                                        : ""
-                                sourceSize.width: 128
-                                sourceSize.height: 72
-                                fillMode: Image.PreserveAspectFit
-                                smooth: true
-                                opacity: svcBtn.active || svcMouse.containsMouse ? 1.0 : 0.78
-                            }
+                    Image {
+                        anchors.centerIn: parent
+                        width: 40
+                        height: 22
+                        visible: !!svcBtn.modelData.icon
+                        source: svcBtn.modelData.icon
+                                ? backend.themedIcon(svcBtn.modelData.icon,
+                                                     (svcBtn.active || svcMouse.containsMouse) ? theme.accent : theme.foreground,
+                                                     theme.background)
+                                : ""
+                        sourceSize.width: 128
+                        sourceSize.height: 72
+                        fillMode: Image.PreserveAspectFit
+                        smooth: true
+                        opacity: svcBtn.active || svcMouse.containsMouse ? 1.0 : 0.78
+                    }
 
-                            Rectangle {
-                                anchors.centerIn: parent
-                                width: 36
-                                height: 26
-                                radius: backend.tvMode ? 0 : 7
-                                visible: !(svcBtn.modelData.icon && svcBtn.modelData.icon.length > 0)
-                                color: svcBtn.active ? theme.accent : "transparent"
-                                border.width: svcBtn.active ? 0 : 1
-                                border.color: svcMouse.containsMouse ? theme.accent : theme.colors.selection
-                                Label {
-                                    anchors.centerIn: parent
-                                    text: svcBtn.modelData.badge || "?"
-                                    font.pixelSize: backend.tvMode ? 15 : 11
-                                    font.weight: Font.Bold
-                                    color: svcBtn.active ? theme.accentForeground : (svcMouse.containsMouse ? theme.accent : theme.foreground)
-                                }
-                            }
+                    Rectangle {
+                        anchors.centerIn: parent
+                        width: 36
+                        height: 26
+                        radius: backend.tvMode ? 0 : 7
+                        visible: !svcBtn.modelData.icon
+                        color: svcBtn.active ? theme.accent : "transparent"
+                        border.width: svcBtn.active ? 0 : 1
+                        border.color: svcMouse.containsMouse ? theme.accent : theme.colors.selection
+                        Label {
+                            anchors.centerIn: parent
+                            text: svcBtn.modelData.badge || "?"
+                            font.pixelSize: backend.tvMode ? 15 : 11
+                            font.weight: Font.Bold
+                            color: svcBtn.active ? theme.accentForeground : (svcMouse.containsMouse ? theme.accent : theme.foreground)
+                        }
+                    }
 
-                            MouseArea {
-                                id: svcMouse
-                                anchors.fill: parent
-                                hoverEnabled: true
-                                acceptedButtons: Qt.LeftButton | Qt.RightButton
-                                cursorShape: Qt.PointingHandCursor
-                                onClicked: (mouse) => {
-                                    if (svcBtn.modelData.id === "youtube" && mouse.button === Qt.RightButton)
-                                        backend.openYouTubeWeb()
-                                    else
-                                        host.activateService(svcBtn.modelData.id)
-                                }
-                            }
+                    MouseArea {
+                        id: svcMouse
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        acceptedButtons: Qt.LeftButton | Qt.RightButton
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: (mouse) => {
+                            if (svcBtn.modelData.id === "youtube" && mouse.button === Qt.RightButton)
+                                backend.openYouTubeWeb()
+                            else
+                                host.activateService(svcBtn.modelData.id)
                         }
                     }
                 }
@@ -1017,7 +1014,7 @@ Item {
                 Layout.preferredHeight: railLayout.shortRail ? 36 : 44
                 radius: backend.tvMode ? 0 : (Math.min(10, theme.radius > 0 ? theme.radius : 8))
                 color: navCcMouse.containsMouse || host.controlCenter.opened ? theme.colors.selection : "transparent"
-                readonly property bool chosen: backend.tvMode && host.focusZone === "rail" && host.railIndex === backend.services.length
+                readonly property bool chosen: host.focusZone === "rail" && host.railIndex === backend.services.length
                 border.width: chosen ? host.focusBorder : 0
                 border.color: theme.accent
                 ToolTip.visible: navCcMouse.containsMouse || (chosen && !host.typing)
@@ -1050,7 +1047,7 @@ Item {
                 Layout.preferredHeight: railLayout.shortRail ? 36 : 44
                 radius: backend.tvMode ? 0 : (Math.min(10, theme.radius > 0 ? theme.radius : 8))
                 color: navAddMouse.containsMouse || host.servicesModal.opened ? theme.colors.selection : "transparent"
-                readonly property bool chosen: backend.tvMode && host.focusZone === "rail" && host.railIndex === backend.services.length + 1
+                readonly property bool chosen: host.focusZone === "rail" && host.railIndex === backend.services.length + 1
                 border.width: chosen ? host.focusBorder : 0
                 border.color: theme.accent
                 ToolTip.visible: navAddMouse.containsMouse || (chosen && !host.typing)
@@ -1081,7 +1078,7 @@ Item {
                 Layout.preferredHeight: railLayout.shortRail ? 36 : 44
                 radius: backend.tvMode ? 0 : (Math.min(10, theme.radius > 0 ? theme.radius : 8))
                 color: navHelpMouse.containsMouse ? theme.colors.selection : "transparent"
-                readonly property bool chosen: backend.tvMode && host.focusZone === "rail" && host.railIndex === backend.services.length + 2
+                readonly property bool chosen: host.focusZone === "rail" && host.railIndex === backend.services.length + 2
                 border.width: chosen ? host.focusBorder : 0
                 border.color: theme.accent
                 ToolTip.visible: navHelpMouse.containsMouse || (chosen && !host.typing)

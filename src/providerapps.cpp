@@ -118,11 +118,20 @@ struct Change {
 };
 
 bool visibleEntry(const QByteArray &bytes, const QString &id) {
-    const QByteArray expected = id == "youtube" ? QByteArray("Exec=streamhub-open --youtube")
-                                                : "Exec=streamhub-open --provider " + id.toUtf8();
-    const auto lines = bytes.split('\n');
-    return lines.contains("[Desktop Entry]") && lines.contains("Type=Application")
-        && lines.contains(expected) && !lines.contains("Hidden=true") && !lines.contains("NoDisplay=true");
+    // Match gtk-launch's key-file syntax, including whitespace and CRLF.
+    // Actions may have independent Exec keys. Only the main group counts.
+    g_autoptr(GKeyFile) file = g_key_file_new();
+    if (bytes.contains('\0') || !g_key_file_load_from_data(file, bytes.constData(), bytes.size(),
+                                                           G_KEY_FILE_NONE, nullptr)) return false;
+    constexpr auto group = G_KEY_FILE_DESKTOP_GROUP;
+    if (g_key_file_get_boolean(file, group, "Hidden", nullptr)
+        || g_key_file_get_boolean(file, group, "NoDisplay", nullptr)) return false;
+    g_autofree char *type = g_key_file_get_string(file, group, "Type", nullptr);
+    if (g_strcmp0(type, "Application")) return false;
+    g_autofree char *command = g_key_file_get_string(file, group, "Exec", nullptr);
+    const QByteArray expected = id == "youtube" ? QByteArray("streamhub-open --youtube")
+                                                : "streamhub-open --provider " + id.toUtf8();
+    return command && expected == command;
 }
 } // namespace
 
@@ -218,8 +227,8 @@ ProviderApps::Result ProviderApps::publishLocked(const QVariantMap &service, boo
     const bool localPackage = !custom && desktop.old == packaged;
     if (desktop.old && !localPackage && desktop.old != shown && desktop.old != hidden)
         return Result::Conflict;
-    // An opt-out masks a package entry and survives reinstallation. A profile
-    // with no package entry can just drop its own shortcut.
+    // Keep explicit built-in opt-outs even if a later installer seeds more
+    // providers. A custom launcher can never be supplied by a package.
     bool inherited = false;
     if (!shared.isEmpty()) {
         Content external;
@@ -233,7 +242,7 @@ ProviderApps::Result ProviderApps::publishLocked(const QVariantMap &service, boo
         else if (!custom && desktop.old == hidden && QFileInfo::exists(m_root + iconDir + prefix + id + ".svg"))
             desktop.next = packaged;
         else desktop.next = shown;
-    } else if (localPackage || inherited || desktop.old == hidden) {
+    } else if (!custom) {
         desktop.next = hidden;
     }
 

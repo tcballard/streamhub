@@ -1500,7 +1500,9 @@ esac
         stale.refreshProviderApps();
         QCOMPARE(stale.cookieBrowser(), "firefox");
         QVERIFY(stale.setProviderApp("plex", false));
-        QVERIFY(!QFile::exists(entry));
+        QVERIFY(QFile::exists(entry));
+        const auto hidden = cacheInode(entry);
+        QVERIFY(!stale.providerApps().contains("plex"));
         QVERIFY(!QFile::exists(icon));
         // A concurrent installer or account write owns the same advisory lock.
         ProviderApps launchers(history);
@@ -1511,7 +1513,7 @@ esac
         });
         QCOMPARE(locked, ProviderApps::Result::Ok);
         QVERIFY(!concurrent);
-        QVERIFY(!QFile::exists(entry));
+        QCOMPARE(cacheInode(entry), hidden);
         QVERIFY(!QFile::exists(icon));
         QVERIFY(stale.setProviderApp("plex", true));
         QVERIFY(!QFile::exists(history));

@@ -46,7 +46,8 @@ int browserStub(const QStringList &args) {
     // This executable also stands in for streamhub-wpe in the isolated
     // backend integration test. It never enters WebKit or opens a URL.
     const bool custom = args.mid(1) == QStringList{"--fullscreen", "--url-stdin"};
-    const bool dedicated = args.mid(1) == QStringList{"--fullscreen", "--provider", "custom-example", "--activate-stdin"};
+    const bool dedicated = args.mid(1) == QStringList{"--fullscreen", "--provider", "custom-example", "--activate-stdin"}
+        || args.mid(1) == QStringList{"--fullscreen", "--provider", "twitch", "--activate-stdin"};
     if (!custom && !dedicated && args.mid(1) != QStringList{"--fullscreen", "--title", "StreamHub — YouTube", "--url-stdin"})
         return 20;
     QFile input, ledger("browser-pids");
@@ -243,6 +244,8 @@ private slots:
         QTRY_COMPARE(launched(), 5);
         QVERIFY(QFileInfo::exists("dedicated"));
         const auto page = lastPid();
+        backend.viewRaised();
+        QVERIFY(QFileInfo::exists(page));
         backend.windowActivated();
         backend.openService("custom-example");
         backend.openService("custom-example");
@@ -254,12 +257,53 @@ private slots:
         QCOMPARE(lastPid(), page);
         backend.toggleService("custom-example");
         QTRY_VERIFY(!QFileInfo::exists(lastPid()));
-        if (!backend.webEngineAvailable()) {
+        const auto rejectStale = [&] {
+            notices.clear();
             backend.openService("custom-example");
-            QTRY_COMPARE(launched(), 6);
-            backend.removeCustomService("custom-example");
-            QTRY_VERIFY(!QFileInfo::exists(lastPid()));
-        }
+            QCOMPARE(notices.size(), 1);
+            QVERIFY(notices.last().first().toString().contains("Apps & accounts"));
+            QVERIFY(backend.activeWebUrl().isEmpty());
+            QCOMPARE(launched(), 5);
+        };
+        rejectStale();
+        Backend editor(nullptr, QDir::current().filePath("history.json"));
+        QVERIFY(editor.setProviderApp("custom-example", true));
+        backend.refreshProviderApps();
+        QVERIFY(editor.setProviderApp("custom-example", false));
+        rejectStale();
+        editor.removeCustomService("custom-example");
+        rejectStale();
+        QVERIFY(editor.addCustomService("Example", "https://test.invalid/fixture"));
+        backend.refreshProviderApps();
+        editor.removeCustomService("custom-example");
+        QVERIFY(editor.addCustomService("Example", "https://test.invalid/replacement"));
+        rejectStale();
+        // The user reviews the replacement. Its next launch must use
+        // a fresh browser even though it has the same ID as the old one.
+        backend.openService("custom-example");
+        QTRY_COMPARE(launched(), 6);
+        const auto replacement = lastPid();
+        editor.removeCustomService("custom-example");
+        QVERIFY(editor.addCustomService("Example", "https://test.invalid/fixture"));
+        backend.refreshProviderApps();
+        backend.windowActivated();
+        backend.openService("custom-example");
+        QTRY_COMPARE(launched(), 7);
+        QVERIFY(!QFileInfo::exists(replacement));
+        backend.closeWebService();
+        QTRY_VERIFY(!QFileInfo::exists(lastPid()));
+
+        // A package can supply a launcher independently of sidebar choices.
+        QFile packaged("launcher-data/applications/org.omarchy.streamhub-twitch.desktop");
+        QVERIFY(packaged.open(QIODevice::WriteOnly));
+        packaged.write("[Desktop Entry]\nType=Application\nName=Twitch\nExec=streamhub-open --provider twitch\n");
+        packaged.close();
+        QVERIFY(!backend.allServices().at(7).toMap().value("enabled").toBool());
+        backend.openService("twitch");
+        QTRY_COMPARE(launched(), 8);
+        QVERIFY(backend.activeWebUrl().isEmpty());
+        backend.closeWebService();
+        QTRY_VERIFY(!QFileInfo::exists(lastPid()));
     }
 
     void documentStart() {
@@ -495,7 +539,7 @@ private slots:
         QVERIFY(dir.isValid());
         const auto app = dir.filePath("streamhub-open");
         QVERIFY(QFile::copy(QCoreApplication::applicationDirPath() + "/streamhub-open", app));
-        for (const auto *name : {"streamhub-wpe", "streamhub-youtube"})
+        for (const auto *name : {"streamhub-wpe", "streamhub-youtube", "streamhub"})
             QVERIFY(QFile::link(QCoreApplication::applicationFilePath(), dir.filePath(name)));
         QProcessEnvironment env;
         env.insert("HOME", dir.path());
@@ -513,6 +557,8 @@ private slots:
             QVERIFY(child.readAllStandardOutput().isEmpty());
             QVERIFY(!child.readAllStandardError().contains("private-fixture"));
         };
+        launch({"--hub"}, 0);
+        launch({"--hub", "private-fixture"}, 2);
         launch({"--youtube"}, 0);
         launch({"--provider", "iplayer"}, 0);
         launch({"--provider", "custom-example-2"}, 0);
@@ -543,12 +589,17 @@ private slots:
         env.insert("WAYLAND_DISPLAY", "missing-test-display");
         env.insert("WPE_DISPLAY", "not-a-display");
         const web::Site site{"custom-example-2", "https://private-fixture.invalid", "Fixture"};
-        Owner active;
         QStringList tokens;
         bool stopped = false;
-        active.onActivate = [&](const std::string &value) { tokens << QString::fromStdString(value); };
-        active.onStop = [&] { stopped = true; };
-        QCOMPARE(active.acquire(profile, runtime, &site, ""), Owner::Result::Primary);
+        std::unique_ptr<Owner> active;
+        const auto own = [&](const char *endpoint) {
+            active = std::make_unique<Owner>();
+            active->onActivate = [&](const std::string &value) { tokens << QString::fromStdString(value); };
+            active->onStop = [&] { stopped = true; };
+            const web::Site current{site.id, endpoint, site.name};
+            QCOMPARE(active->acquire(profile, runtime, &current, ""), Owner::Result::Primary);
+        };
+        own(site.url);
         // A lightweight activation must not bypass the saved enabled flag.
         QVERIFY(!Owner::activateExisting(profile, runtime, &site, ""));
         const auto run = [&](bool launcher, bool valid) {
@@ -586,9 +637,11 @@ private slots:
         run(true, true);
         for (const auto *endpoint : {"http://localhost:8096", "http://192.168.0.1:80/web",
                                      "http://[::1]:8096/", "https://example.invalid/a?q=one%20two#/web?plain=true"}) {
+            own(endpoint);
             save(QByteArray(entry).replace(site.url, endpoint));
             run(true, true);
         }
+        own(site.url);
         for (const auto *endpoint : {"file:///tmp/fixture", "javascript:alert(1)", "https:///no-host", "http:// :1234",
                                      "http://host:65536", "http://host:0/", "http://host:/", "http://a..b",
                                      "http://127.0.0.256:8080", "https://host/%00", "https://host/%1f",
@@ -630,6 +683,53 @@ private slots:
         QVERIFY(!chmod(folder.toUtf8(), 0700));
         run(true, true);
         QVERIFY(QDir(QString::fromUtf8(profile)).isEmpty());
+    }
+
+    void customEndpointHandoff() {
+        using Owner = web::ProfileOwner;
+        using Result = Owner::Result;
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const auto profile = dir.filePath("profile").toUtf8();
+        const auto runtime = dir.filePath("run").toUtf8();
+        const web::Site original{"custom-media", "https://fixture.invalid/library?source=first", "Library"};
+        const web::Site changed{original.id, "https://fixture.invalid/library?source=second", original.name};
+        const web::Site missing{original.id, nullptr, original.name};
+        Owner malformed;
+        QCOMPARE(malformed.acquire(profile, runtime, &missing, ""), Result::Error);
+        int activated = 0, released = 0;
+        {
+            Owner active;
+            active.onActivate = [&](const std::string &) { ++activated; };
+            active.onStop = [&] { ++released; };
+            QCOMPARE(active.acquire(profile, runtime, &original, ""), Result::Primary);
+            const auto paths = QDir(QString::fromUtf8(runtime)).entryList(QDir::Dirs | QDir::NoDotAndDotDot);
+            QCOMPARE(paths.size(), 1);
+            const QDir channels(QString::fromUtf8(runtime) + "/" + paths.first());
+            const auto pipes = channels.entryList({"activate-*"}, QDir::System);
+            QCOMPARE(pipes.size(), 1);
+            QVERIFY(QRegularExpression("^activate-custom-media-[0-9a-f]{64}$").match(pipes.first()).hasMatch());
+
+            // A replacement without a working display cannot raise or stop
+            // the previous owner. The unchanged app can still reactivate it.
+            Owner unavailable, duplicate;
+            unavailable.beforeHandoff = [] { return false; };
+            QCOMPARE(unavailable.acquire(profile, runtime, &changed, ""), Result::NotReady);
+            QCOMPARE(duplicate.acquire(profile, runtime, &original, ""), Result::Activated);
+            g_main_context_iteration(nullptr, false);
+            QTRY_COMPARE(activated, 1);
+            QCOMPARE(released, 0);
+
+            // The fixture holds the lock until the end of this scope. Do
+            // one non-blocking handoff attempt and observe its release signal.
+            Owner replacement;
+            QCOMPARE(replacement.acquire(profile, runtime, &changed, "", 0), Result::Busy);
+            g_main_context_iteration(nullptr, false);
+            QTRY_COMPARE(released, 1);
+            QCOMPARE(activated, 1);
+        }
+        Owner next;
+        QCOMPARE(next.acquire(profile, runtime, &changed, ""), Result::Primary);
     }
 
     void activateExisting() {
@@ -994,7 +1094,7 @@ int main(int argc, char **argv) {
     if (qEnvironmentVariableIsSet("STREAMHUB_TEST_DISPATCH")) {
         const auto exe = QFileInfo(app.arguments().first()).fileName();
         const auto args = app.arguments().mid(1);
-        if (exe == "streamhub-youtube" && args.isEmpty()) return 0;
+        if ((exe == "streamhub-youtube" || exe == "streamhub") && args.isEmpty()) return 0;
         if (exe == "streamhub-wpe" && (args == QStringList{"--provider", "iplayer"}
                                     || args == QStringList{"--provider", "custom-example-2"})) return 0;
         return 45;

@@ -51,7 +51,16 @@ class ProfileOwner {
     }
 
     static std::string activationPath(const std::string &path, const Site *site) {
-        return path + "/activate-" + (site ? site->id : "");
+        std::string name = path + "/activate-" + (site ? site->id : "");
+        // A forgotten service can be added again under the same ID. Only
+        // raise the old page if its configured endpoint still matches. No
+        // address or navigation state goes into a filename or IPC message.
+        if (site && customId(site->id)) {
+            g_autofree char *digest = g_compute_checksum_for_string(G_CHECKSUM_SHA256, site->url, -1);
+            name += '-';
+            name += digest;
+        }
+        return name;
     }
 
     static int channel(const std::string &name, int access) {
@@ -138,7 +147,8 @@ public:
     Result acquire(const char *profile, const char *runtimeRoot, const Site *site,
                    const std::string &token, int timeoutMs = 5000) {
         if (directory >= 0 || !profile || !runtimeRoot || !*runtimeRoot
-            || (site && (!site->id || (site != provider(site->id) && !customId(site->id))))
+            || (site && (!site->id || !site->url || !*site->url
+                          || (site != provider(site->id) && !customId(site->id))))
             || g_mkdir_with_parents(profile, 0700))
             return Result::Error;
         directory = open(profile, O_DIRECTORY | O_RDONLY | O_CLOEXEC);

@@ -482,6 +482,8 @@ context.objects = [
             (APP, "YouTube", "streamhub-youtube", "--youtube"),
             ("org.omarchy.streamhub-iplayer", "BBC iPlayer", "streamhub-wpe --provider iplayer", "--provider iplayer"),
         ]
+        if args.hub_only:
+            shortcuts = [(HUB, "StreamHub", "streamhub", "--hub")]
         for ident, _, command, options in shortcuts:
             binary = args.build / command.split()[0]
             relative = Path("applications") / (ident + ".desktop")
@@ -526,6 +528,9 @@ context.objects = [
                     call("swaymsg", "-q", "workspace number 2")
                     assert not mapped()
                     empty = capture()
+                    if args.reopen_settle_ms:
+                        time.sleep(args.reopen_settle_ms / 1000)
+                        assert not mapped(), "previous activation stole focus"
                     cpu = cpu_ms()
                     t0 = time.monotonic_ns()
                     child = spawn(args.build / cmd[0], *cmd[1:])
@@ -580,17 +585,18 @@ context.objects = [
             assert window["name"] == title
             if args.form == "tv":
                 assert window["fullscreen_mode"]
-            time.sleep(3 if ident == APP else 8)
+            native_entry = ident in (APP, HUB)
+            time.sleep(3 if native_entry else 8)
             assert mapped() and mapped()["pid"] == window["pid"]
             first_frame = shot(label)
             tree = descendant_sample(window["pid"])
             assert tree
             if args.reopen_cycles:
                 reopens(label, window, mapped, command, options)
-            key("slash" if ident == APP else "Tab")
+            key("slash" if native_entry else "Tab")
             time.sleep(0.35)
             assert first_frame != shot(label + "-input"), "no visible response to key"
-            if ident == APP:
+            if native_entry:
                 key("Escape")
                 key("q")
             else:
@@ -1066,6 +1072,8 @@ if __name__ == "__main__":
     parser.add_argument("--cycles", type=int, default=2)
     parser.add_argument("--reopen-cycles", type=int, default=0, choices=range(51), metavar="0–50",
                         help="paired direct and shortcut reactivation checks per open window")
+    parser.add_argument("--reopen-settle-ms", type=int, default=0, choices=range(1001), metavar="0–1000",
+                        help="time off-workspace before each timed reopen, defaults to immediate")
     parser.add_argument("--switch-entries", type=int, default=0, choices=range(51), metavar="0–50",
                         help="alternate installed YouTube and iPlayer shortcuts on two workspaces")
     parser.add_argument("--tv-shell", type=Path, help="Omarchy A desktop checkout for the private Home and IPC check")
@@ -1080,6 +1088,8 @@ if __name__ == "__main__":
     )
     parser.add_argument("--refocus-cycles", type=int, choices=range(1, 51), metavar="1–50", default=1)
     parser.add_argument("--hub-first", action="store_true")
+    parser.add_argument("--hub-only", action="store_true",
+                        help="measure the installed StreamHub desktop entry on its own")
     parser.add_argument("--category-revisits", action="store_true",
                         help="return to two public categories twelve times with --receiver")
     parser.add_argument(
@@ -1145,6 +1155,10 @@ if __name__ == "__main__":
         parser.error("--switch-entries is separate from launch and reopen cycles")
     if args.previous_entries and args.reopen_cycles:
         parser.error("--reopen-cycles needs the new dispatcher")
+    if args.reopen_settle_ms and not args.reopen_cycles:
+        parser.error("--reopen-settle-ms requires --reopen-cycles")
+    if args.hub_only and (not args.desktop_entries or args.previous_entries or args.switch_entries):
+        parser.error("--hub-only requires current --desktop-entries without --switch-entries")
     if args.tv_shell and not (args.switch_entries and args.receiver and args.form == "tv"):
         parser.error("--tv-shell requires --switch-entries, --receiver and --form tv")
     if args.previous_receiver and not args.tv_shell:

@@ -6,15 +6,15 @@ Open **YouTube (StreamHub)** or **BBC iPlayer** directly from the Omarchy applic
 |---|---|---|
 | YouTube (StreamHub) | `streamhub-open --youtube` | `org.omarchy.streamhub-youtube` |
 | BBC iPlayer | `streamhub-open --provider iplayer` | `org.omarchy.streamhub-iplayer` |
-| StreamHub | `streamhub` | `streamhub` |
+| StreamHub | `streamhub-open --hub` | `streamhub` |
 
 ## Manage apps
 
-Open **Apps & accounts** with **Ctrl+,**, the TV sidebar **+** or the compact **Apps** button. Select a name to open it. Use Up and Down for providers, Left and Right for actions, Select to confirm and Menu to return. The manager remembers the last provider for the session.
+Open **Apps & accounts** with **Ctrl+,**, the TV sidebar **+** or the compact **Apps** button. Select a name to open it. Use Up and Down for providers, Left and Right for actions, Select to confirm and Menu to return. The manager remembers the last provider for the session. On a compact screen, use Left and Right to move between the four bottom actions. On a wider screen the sidebar scrolls to keep the current service in view.
 
 - **Add app** creates a launcher and adds the provider to the sidebar. Existing Hub-only preferences stay in place until changed.
-- **Hide app** removes the launcher and hides the web provider in the Hub. It keeps settings, history and accounts. YouTube remains the Hub home view. **Hide in hub** removes a sidebar-only service.
-- **Custom app** or **Custom service** on TV adds a media server. Use a stable web address without credentials, tokens or temporary links. Prefer HTTPS. Sign in on the service itself. **Forget** removes a custom definition after confirmation. Sign out in the service to end an account session.
+- **Hide app** removes the launcher and hides the web provider in the Hub. It keeps settings, history and accounts. YouTube remains the Hub home view. **Hide in hub** removes a sidebar-only service. A hidden built-in provider stays hidden if an update later includes its launcher. Choose **Add app** to bring it back.
+- **Custom app** or **Custom service** on TV adds a media server. Use a stable web address without credentials, tokens or temporary links. Prefer HTTPS. On TV, use the Shift key for case-sensitive paths and the two punctuation rows for addresses. The remote’s YouTube search session cannot edit setup fields. Sign in on the service itself. **Forget** removes a custom definition after confirmation. Sign out in the service to end an account session.
 
 ```sh
 streamhub apps list --json
@@ -27,15 +27,15 @@ streamhub apps disable custom-library
 
 The [example](../examples/library.json) targets a local server on port 8096. Edit the address before importing. Supply a flat UTF-8 JSON object up to 16 KiB with `name` and `url`. Optional fields are `id` (up to 48 characters including `custom-`, followed by lowercase letters or digits in hyphen-separated groups), `color` (`#RRGGBB`) and `engine` (`wpe`). Reimporting the same definition enables it again. Conflicting IDs, commands, icon downloads and extra fields are rejected.
 
-The CLI runs locally without a player. Its `enabled` flag denotes a visible shortcut and `inHub` describes the sidebar. Reopen the manager after CLI changes. The settings file defaults to `~/.config/stream/services.json`. Launchers under the user’s XDG data directory contain a name and ID. The player resolves custom addresses privately at launch and refuses stale shortcuts for disabled custom apps. Hiding a packaged entry creates a per-user override.
+The CLI runs locally without a player. Its `enabled` flag denotes a visible shortcut and `inHub` describes the sidebar. Reopen the manager after CLI changes. The settings file defaults to `~/.config/stream/services.json`. Launchers under the user’s XDG data directory contain a name and ID. The player looks up the current address at launch. A disabled or removed service cannot open from an old card. If a service ID changes address, the new launcher opens the replacement page. An old Hub card asks you to review the app first.
 
 ## What runs
 
-The desktop entries use a small GLib launcher. It contacts the native owner on the session bus or asks the same web provider to raise its window. With no matching owner it replaces itself with the player from the same installation. A delayed native reply does not trigger a duplicate command. The launcher adds no idle process. The direct commands `streamhub-youtube` and `streamhub-wpe --provider iplayer` still work. Home can raise a matched window directly through Quickshell. See [the separate timings for each path](provider-performance.md).
+The desktop entries use a small GLib launcher. It contacts the native owner on the session bus or asks the same web provider to raise its window. With no matching owner it replaces itself with the player from the same installation. A delayed native reply does not trigger a duplicate command. The launcher adds no idle process. The direct commands `streamhub`, `streamhub-youtube` and `streamhub-wpe --provider iplayer` still work. Home can raise a matched window directly through Quickshell. See [the separate timings for each path](provider-performance.md).
 
 YouTube uses Qt Quick, the C++ InnerTube client and a player created only during playback. The desktop YouTube executable omits Qt WebEngine. ARM uses one executable for the hub and YouTube. The launcher passes `--youtube` to that executable. No background launcher or indexing service runs.
 
-The hub and native YouTube share their existing library, player and MPRIS name. Reopening either app activates that view in the existing process. Published web apps open in WPE from the Hub or their icons. Hub-only services can use Qt WebEngine on supported desktops. WPE and WebEngine have separate cookie stores. Changing engines can require a new sign-in. Close unused web apps to reclaim memory.
+The hub and native YouTube share their existing library, player and MPRIS name. Reopening either app activates that view in the existing process. Published web apps open in WPE from the Hub or their icons. Raising the Hub leaves a published web app open so you can return to the same page. Hub-only services can use Qt WebEngine on supported desktops. Its profile and worker processes start when you first open an embedded page. WPE and WebEngine have separate cookie stores. Changing engines can require a new sign-in. Close unused web apps to reclaim memory.
 
 The iPlayer launcher opens the actual BBC website in WPE. Other web providers can also run directly. Use `streamhub-wpe --list-providers` for the current identifiers and `streamhub-wpe --provider ID` to launch one. The default package adds two shortcuts. Optional entries use the same WPE program with separate names, icons and Wayland app IDs. WPE serializes access to the existing browser profile. Reopening the same service keeps the current page. Switching to another web provider closes the current page before handing over the profile. Sign-in, regional availability, consent and DRM remain under the provider's control.
 
@@ -95,7 +95,7 @@ Use the dependencies in the [project README](../README.md). Building both shortc
 )
 ```
 
-To add extra app entries, append `--also netflix --also plex` to the stage command, or `--all-providers` for the complete set. Use `--also` with any of `netflix`, `prime`, `disney`, `max`, `appletv`, `twitch`, `paramount`, `itvx`, `plex` and `jellyfin`. These shortcuts start no background processes. Jellyfin uses the existing local service address. The full set has 13 entries including the Hub. Updates preserve existing launchers and opt-outs. Use Apps & accounts for later changes.
+To add extra app entries, append `--also netflix --also plex` to the stage command, or `--all-providers` for the complete set. Use `--also` with any of `netflix`, `prime`, `disney`, `max`, `appletv`, `twitch`, `paramount`, `itvx`, `plex` and `jellyfin`. These shortcuts start no background processes. Jellyfin uses the existing local service address. The full set has 13 entries including the Hub. The per-user installer upgrades the original unedited mode-0644 Hub shortcut to the faster command. It preserves edited launchers, custom artwork and opt-outs. Use Apps & accounts for later changes.
 
 Close running StreamHub apps first. Keep the printed update ID. Repeating an unchanged installation verifies the files and creates no new backup. Rollback checks the backups and current files before changing anything. Restore updates newest first so later shortcuts keep their shared launcher. If interrupted, use the printed ID before installing again. Rollback preserves later edits. Use the matching installer or a checkout supporting version 2 rollback plans. Substitute the printed ID below. Later app choices and profile data remain in place.
 
@@ -291,6 +291,9 @@ done
 python3 -B tests/provider_wayland.py build/apps --hub-first --form laptop --out "$out/hub-first"
 python3 -IB tests/provider_manager.py build/apps
 python3 -B tests/wpe_wayland.py build/apps/streamhub-wpe --hub-entry --out "$out/hub-entry"
+# These variants allow signed-out public feeds. The second needs Qt WebEngine.
+python3 -B tests/wpe_wayland.py build/apps/streamhub-wpe --hub-entry --hub-activation --out "$out/hub-activation"
+python3 -B tests/wpe_wayland.py build/apps/streamhub-wpe --hub-entry --hub-embedded --out "$out/hub-embedded"
 python3 -B tests/wpe_wayland.py build/apps/streamhub-wpe --custom-entry --form phone --out "$out/custom"
 python3 -B tests/provider_wayland.py build/apps --form tv --refocus-cycles 24 --out "$out/refocus"
 ```

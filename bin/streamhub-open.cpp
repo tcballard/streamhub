@@ -11,7 +11,7 @@ namespace {
 
 enum class Result { Start, Activated, Unconfirmed };
 
-Result activateYouTube() {
+Result activateNative(bool youtube) {
     // Match main.cpp's isolated tests. Never start a session bus or contact
     // a real player on behalf of a screenshot or benchmark.
     if (!g_getenv("DBUS_SESSION_BUS_ADDRESS") || g_getenv("STREAMHUB_BENCH_FILE")
@@ -23,7 +23,7 @@ Result activateYouTube() {
     g_autoptr(GError) error = nullptr;
     g_autoptr(GVariant) reply = g_dbus_connection_call_sync(bus,
         "org.mpris.MediaPlayer2.streamhub", "/org/mpris/MediaPlayer2",
-        "org.omarchy.StreamHub", "ActivateApp", g_variant_new("(bb)", TRUE, FALSE),
+        "org.omarchy.StreamHub", "ActivateApp", g_variant_new("(bb)", youtube, FALSE),
         G_VARIANT_TYPE_UNIT, G_DBUS_CALL_FLAGS_NO_AUTO_START, 1600, nullptr, &error);
     if (reply) return Result::Activated;
     // A late reply is ambiguous. Do not replay the request. The full
@@ -46,16 +46,17 @@ bool activateProvider(const web::Site *site) {
 } // namespace
 
 int main(int argc, char **argv) {
+    const bool hub = argc == 2 && !std::strcmp(argv[1], "--hub");
     const bool youtube = argc == 2 && !std::strcmp(argv[1], "--youtube");
     const char *id = argc == 3 && !std::strcmp(argv[1], "--provider") ? argv[2] : "";
     const auto *site = web::provider(id);
-    if (!youtube && !site && !web::customId(id)) {
-        std::fputs("Usage: streamhub-open --youtube | --provider ID\n", stderr);
+    if (!hub && !youtube && !site && !web::customId(id)) {
+        std::fputs("Usage: streamhub-open --hub | --youtube | --provider ID\n", stderr);
         return 2;
     }
     const auto previous = std::signal(SIGPIPE, SIG_IGN);
-    if (youtube) {
-        const auto result = activateYouTube();
+    if (hub || youtube) {
+        const auto result = activateNative(youtube);
         if (result == Result::Activated) return 0;
         if (result == Result::Unconfirmed) {
             std::fputs("StreamHub did not confirm activation\n", stderr);
@@ -71,8 +72,9 @@ int main(int argc, char **argv) {
     g_autofree char *self = g_file_read_link("/proc/self/exe", nullptr);
     if (!self) return 1;
     g_autofree char *dir = g_path_get_dirname(self);
-    g_autofree char *target = g_build_filename(dir, youtube ? "streamhub-youtube" : "streamhub-wpe", nullptr);
-    if (youtube) execl(target, target, static_cast<char *>(nullptr));
+    const char *program = hub ? "streamhub" : youtube ? "streamhub-youtube" : "streamhub-wpe";
+    g_autofree char *target = g_build_filename(dir, program, nullptr);
+    if (hub || youtube) execl(target, target, static_cast<char *>(nullptr));
     // Custom shortcuts contain only the ID. Always recheck the current
     // settings in WPE, even when a matching window is already open.
     else execl(target, target, "--provider", id, static_cast<char *>(nullptr));

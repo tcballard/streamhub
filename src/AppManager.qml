@@ -30,7 +30,8 @@ Popup {
 
     function selectRow(index, action) {
         list.currentIndex = Math.min(list.count - 1, Math.max(0, index))
-        column = action
+        const service = backend.allServices[list.currentIndex]
+        column = action === 0 && service && service.custom && !service.enabled ? 1 : action
         list.positionViewAtIndex(list.currentIndex, ListView.Contain)
         list.forceActiveFocus()
     }
@@ -57,6 +58,7 @@ Popup {
         if (!service) return
         const added = backend.providerApps.indexOf(service.id) !== -1
         if (action === 0) {
+            if (service.custom && !service.enabled) { selectRow(index, 1); return }
             list.currentIndex = index
             close()
             backend.openService(service.id)
@@ -183,7 +185,7 @@ Popup {
                 switch (event.key) {
                 case Qt.Key_Up: manager.selectRow(currentIndex - 1, Math.min(manager.column, 1)); break
                 case Qt.Key_Down: manager.selectRow(currentIndex + 1, Math.min(manager.column, 1)); break
-                case Qt.Key_Left: manager.column = Math.max(0, manager.column - 1); break
+                case Qt.Key_Left: manager.column = Math.max(currentItem && currentItem.hiddenCustom ? 1 : 0, manager.column - 1); break
                 case Qt.Key_Right: manager.column = Math.min(currentItem && currentItem.more ? 2 : 1, manager.column + 1); break
                 case Qt.Key_Home: manager.selectRow(0, 1); break
                 case Qt.Key_End: manager.selectRow(count - 1, 1); break
@@ -199,6 +201,7 @@ Popup {
                 required property int index
                 readonly property bool added: backend.providerApps.indexOf(modelData.id) !== -1
                 readonly property bool more: modelData.custom || (modelData.id !== "youtube" && modelData.enabled && !added)
+                readonly property bool hiddenCustom: modelData.custom && !modelData.enabled
                 readonly property bool selected: list.activeFocus && ListView.isCurrentItem
                 width: ListView.view.width
                 height: 60
@@ -219,7 +222,8 @@ Popup {
                         Layout.minimumWidth: 0
                         Layout.preferredHeight: 52
                         readonly property bool focused: row.selected && manager.column === 0
-                        Accessible.name: qsTr("Open") + " " + row.modelData.name
+                        enabled: !row.hiddenCustom
+                        Accessible.name: row.hiddenCustom ? row.modelData.name : qsTr("Open") + " " + row.modelData.name
                         padding: 0
                         background: Rectangle {
                             color: openService.hovered || openService.down ? theme.colors.selection : "transparent"
@@ -275,7 +279,7 @@ Popup {
                                 }
                             }
                             Label {
-                                visible: !manager.narrow
+                                visible: !manager.narrow && !row.hiddenCustom
                                 text: qsTr("Open")
                                 font.pixelSize: 14
                                 opacity: openService.hovered || openService.focused ? 1 : 0.7

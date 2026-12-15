@@ -138,6 +138,7 @@ public:
     Q_INVOKABLE void openYouTubeWeb();
     Q_INVOKABLE void closeWebService();
     void windowActivated() { m_wpe.parentActivated(); }
+    void viewRaised();
     Q_INVOKABLE void toggleService(const QString &id);
     Q_INVOKABLE void refreshProviderApps();
     Q_INVOKABLE bool setProviderApp(const QString &id, bool enabled);
