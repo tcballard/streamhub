@@ -32,7 +32,7 @@ class TV(unittest.TestCase):
         # the real ARM programs in tv_provider_install.py with the SDK.
         header = b"\x7fELF\x02\x01\x01" + bytes(11) + b"\xb7\0"
         for name in ("streamhub", "streamhub-open", "streamhub-wpe"):
-            (build/name).write_bytes(header + name.encode() + b" --youtube --list-providers")
+            (build/name).write_bytes(header + name.encode() + b" --hub --youtube --list-providers")
         self.system = self.home/"system"
         self.env = dict(HOME=str(self.home), PATH="/usr/bin:/bin", LC_ALL="C",
                         XDG_DATA_DIRS=str(self.system))
@@ -117,6 +117,16 @@ class TV(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "Unsafe"):
             self.install()
         self.assertFalse(self.prefix.exists())
+
+    def test_stale_dispatcher(self):
+        old = self.build/"streamhub-open"
+        old.write_bytes(old.read_bytes().replace(b" --hub", b""))
+        dest = self.home/"incompatible"
+        probe = subprocess.run([PROGRAM, "stage", "--build", self.build, "--out", dest],
+                               env=self.env, capture_output=True, timeout=10)
+        self.assertNotEqual(probe.returncode, 0)
+        self.assertIn(b"Rebuild streamhub-open", probe.stderr)
+        self.assertFalse(dest.exists())
 
     def test_early_link_checks_and_low_space(self):
         self.verified.pop("tv_runtime")

@@ -40,6 +40,9 @@ with tempfile.TemporaryDirectory() as d:
     sp.run([root/'bin/provider-apps','stage','--build',data.build,'--out',package], env=env, check=True)
     sp.run(['sha256sum','--quiet','-c','SHA256SUMS'], cwd=package, env=env, check=True)
     sp.run(['desktop-file-validate',*sorted((package/'share/applications').glob('*.desktop'))], env=env, check=True)
+    # Exercise the real early-exit probes on native binaries too. The TV
+    # installer must recognize the same launcher usage string under QEMU.
+    runpy.run_path(str(package/'provider-apps'))['tv_runtime']()
 
     def command(*cmd, fail=False, reason=None):
         r = sp.run([package/'provider-apps', *cmd], env=env, text=True, capture_output=True, timeout=6)

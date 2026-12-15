@@ -226,6 +226,7 @@ def stage(args):
     arch = architecture(src/"streamhub")
     require(architecture(src/"streamhub-open") == arch, "Mismatched provider launcher")
     require(architecture(src/"streamhub-wpe") == arch, "Mismatched web player")
+    require(b"--hub" in (src/"streamhub-open").read_bytes(), "Rebuild streamhub-open with Hub support")
     require(b"--youtube" in (src/"streamhub").read_bytes(), "Build the provider-enabled hub")
     require(b"--list-providers" in (src/"streamhub-wpe").read_bytes(), "Build the provider-enabled WPE player")
     if arch != "aarch64":
@@ -350,7 +351,7 @@ def tv_runtime():
     """Probe only the verified release's early, non-GUI command paths, with eager linking."""
     programs = (("streamhub", ["--help"], 0, b"--youtube"),
                 ("streamhub-wpe", ["--list-providers"], 0, b"iplayer\torg.omarchy.streamhub-iplayer\t"),
-                ("streamhub-open", [], 2, b"Usage: streamhub-open --youtube"))
+                ("streamhub-open", [], 2, b"Usage: streamhub-open --hub"))
     env = dict(PATH="/usr/bin:/bin", HOME="/nonexistent", LC_ALL="C", LD_BIND_NOW="1")
     for name, args, status, marker in programs:
         try:
