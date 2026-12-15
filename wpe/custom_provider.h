@@ -97,3 +97,13 @@ inline bool resolve(std::string_view id, std::string &title, std::string &url) {
 }
 
 } // namespace web::custom
+
+// Accept only an ID, never a caller-supplied address. Re-reading the same
+// private settings as WPE prevents a stale icon from raising an old page.
+inline bool web::ProfileOwner::activateSaved(const char *profile, const char *runtimeRoot, const char *id,
+                                             const std::string &token) {
+    std::string title, url;
+    if (!id || !custom::resolve(id, title, url)) return false;
+    const Site saved{id, url.c_str(), title.c_str()};
+    return activateMatch(profile, runtimeRoot, &saved, token);
+}

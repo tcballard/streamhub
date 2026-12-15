@@ -3,9 +3,11 @@
 #include "mediacontrol.h"
 #include <QBuffer>
 #include <atomic>
+#include <cstdio>
 #include <QDBusConnection>
 #include <QDataStream>
 #include "mpvitem.h"
+#include "playbackmemory.h"
 #include "theme.h"
 #include "translator.h"
 #include <QQmlApplicationEngine>
@@ -80,6 +82,11 @@ public:
 
 class TvUi final : public QObject {
     Q_OBJECT
+public:
+    static void initMain() {
+        if (!qEnvironmentVariableIsSet("TV_SYSTEM_ALLOCATOR")) device::configurePlaybackMemory();
+    }
+private:
     QTemporaryDir dir;
     QJsonArray clips;
     FixtureArtwork artwork;
@@ -101,6 +108,11 @@ class TvUi final : public QObject {
     }
     void press(Qt::Key key, int count = 1) {
         for (int i = 0; i < count; ++i) QTest::keyClick(window, key);
+    }
+    void repeatKey(Qt::Key key) {
+        QKeyEvent repeat(QEvent::KeyPress, key, Qt::NoModifier,
+                         key == Qt::Key_Return || key == Qt::Key_Enter ? QStringLiteral("\r") : QString(), true);
+        QCoreApplication::sendEvent(window, &repeat);
     }
     QString zone() { return window->property("focusZone").toString(); }
     int selected() { return window->property("selectedIndex").toInt(); }
@@ -762,6 +774,66 @@ private slots:
         QVERIFY(warnings.isEmpty());
     }
 
+    void appManagerDirectional() {
+        Translator translator(dir.filePath("language"));
+        Theme theme(dir.path());
+        Offline offline;
+        QTemporaryDir profile;
+        QVERIFY(profile.isValid());
+        Backend backend(nullptr, profile.filePath("history.json"), &offline);
+        QQmlApplicationEngine engine;
+        load(engine, backend, theme, translator, false);
+        window->setMinimumSize(QSize(280, 240));
+        auto *menu = window->findChild<QObject *>("servicesModal");
+        QVERIFY(menu);
+        auto focused = [&](const QString &name) {
+            auto *item = visualChild(window->contentItem(), name);
+            return item && item->hasActiveFocus() && item->isVisible();
+        };
+        for (auto size : {QSize(375, 667), QSize(568, 320), QSize(1280, 720)}) {
+            window->resize(size);
+            QTRY_COMPARE(window->size(), size);
+            QTest::keyClick(window, Qt::Key_Comma, Qt::ControlModifier);
+            QTRY_VERIFY(menu->property("opened").toBool());
+            press(Qt::Key_Home);
+            press(Qt::Key_Up);
+            QTRY_VERIFY(focused("closeManager"));
+            press(Qt::Key_Down);
+            QTRY_VERIFY(focused("providerList"));
+            press(Qt::Key_End);
+            press(Qt::Key_Down);
+            QTRY_VERIFY(focused("youtubeLogin"));
+            press(Qt::Key_Return);
+            QTRY_VERIFY(focused("loginSignIn"));
+            press(Qt::Key_Down);
+            QTRY_VERIFY(focused("loginChoice0"));
+            if (size.height() < 370) {
+                press(Qt::Key_Right);
+                QTRY_VERIFY(focused("loginChoice1"));
+                press(Qt::Key_Down);
+            } else press(Qt::Key_Down, 3);
+            QTRY_VERIFY(focused("loginChoice3"));
+            shot("login-focus-" + QString::number(size.width()));
+            press(Qt::Key_Escape);
+            QTRY_VERIFY(focused("youtubeLogin"));
+            press(Qt::Key_Left);
+            QTRY_VERIFY(focused("newApp"));
+            press(Qt::Key_Return);
+            QTRY_VERIFY(focused("customNameField"));
+            press(Qt::Key_Down);
+            QTRY_VERIFY(focused("customUrlField"));
+            press(Qt::Key_Up);
+            QTRY_VERIFY(focused("customNameField"));
+            press(Qt::Key_Escape);
+            QTRY_VERIFY(focused("newApp"));
+            press(Qt::Key_Up);
+            QTRY_VERIFY(focused("providerList"));
+            press(Qt::Key_Escape);
+            QTRY_VERIFY(!menu->property("visible").toBool());
+        }
+        QCOMPARE(offline.playerRequests, 0);
+    }
+
     void appManagerRoundTrip() {
         Translator translator(dir.filePath("language"));
         Theme theme(dir.path());
@@ -819,7 +891,19 @@ private slots:
         press(Qt::Key_Return);
         QTRY_VERIFY(!menu->property("notice").toString().isEmpty());
         shot("app-invalid");
+        QVERIFY(address->setProperty("text", "https://media.invalid/" + QString(8300, 'a')));
+        press(Qt::Key_Return);
+        QCOMPARE(menu->property("page").toString(), "add");
+        QCOMPARE(backend.allServices().size(), 12);
         QVERIFY(address->setProperty("text", "https://media.invalid/library"));
+        press(Qt::Key_Up);
+        QTRY_VERIFY(name->hasActiveFocus());
+        press(Qt::Key_Return);
+        QTRY_VERIFY(address->hasActiveFocus());
+        repeatKey(Qt::Key_Return);
+        repeatKey(Qt::Key_Enter);
+        QCOMPARE(menu->property("page").toString(), "add");
+        QCOMPARE(backend.allServices().size(), 12);
         touch("addApp");
         QTRY_COMPARE(menu->property("page").toString(), "apps");
         QTRY_VERIFY(backend.providerApps().contains("custom-caf"));
@@ -837,13 +921,31 @@ private slots:
         press(Qt::Key_Return);
         QTRY_VERIFY(!backend.providerApps().contains("custom-caf"));
         QCOMPARE(backend.allServices().size(), 13);
+        press(Qt::Key_Left);
+        QCOMPARE(menu->property("column").toInt(), 1);
+        press(Qt::Key_Right);
+        press(Qt::Key_Return);
+        QTRY_COMPARE(menu->property("page").toString(), "detail");
+        press(Qt::Key_Escape);
+        QTRY_COMPARE(menu->property("page").toString(), "apps");
+        QCOMPARE(menu->property("column").toInt(), 2);
+        press(Qt::Key_Left);
         press(Qt::Key_Return);
         QTRY_VERIFY(backend.providerApps().contains("custom-caf"));
         touch("options-custom-caf");
         QTRY_COMPARE(menu->property("page").toString(), "detail");
         press(Qt::Key_Return);
         QTRY_VERIFY(menu->property("confirm").toBool());
+        // Holding the first press must never confirm deletion.
+        repeatKey(Qt::Key_Return);
+        repeatKey(Qt::Key_Enter);
+        QTRY_VERIFY(menu->property("confirm").toBool());
         QCOMPARE(backend.allServices().size(), 13);
+        press(Qt::Key_Up);
+        press(Qt::Key_Down);
+        QVERIFY(!menu->property("confirm").toBool());
+        press(Qt::Key_Return);
+        QTRY_VERIFY(menu->property("confirm").toBool());
         press(Qt::Key_Return);
         QTRY_COMPARE(backend.allServices().size(), 12);
         QVERIFY(!backend.providerApps().contains("custom-caf"));
@@ -918,6 +1020,8 @@ private slots:
         QVERIFY(!backend.searchActive());
         press(Qt::Key_Escape);
         QTRY_VERIFY(!name->property("visible").toBool());
+        repeatKey(Qt::Key_Escape);
+        repeatKey(Qt::Key_Back);
         QVERIFY(services->property("visible").toBool());
         press(Qt::Key_Escape);
         QTRY_VERIFY(!services->property("visible").toBool());
@@ -1100,6 +1204,22 @@ private slots:
         QCOMPARE(window->property("railIndex").toInt(), enabled + 1);
         Backend reopened(nullptr, history, &offline);
         QCOMPARE(reopened.allServices().size(), n);
+        // A dock switch can dismiss setup between accepting the name and
+        // the queued address prompt. No orphan keyboard may interrupt it.
+        press(Qt::Key_Return);
+        QTRY_VERIFY(menu->property("opened").toBool());
+        press(Qt::Key_Down, n + 1);
+        press(Qt::Key_Return);
+        QTRY_VERIFY(name->property("opened").toBool());
+        type(title);
+        QKeyEvent submit(QEvent::KeyPress, Qt::Key_Return, Qt::NoModifier, "\r");
+        QCoreApplication::sendEvent(window, &submit);
+        QCOMPARE(menu->property("customName").toString(), title);
+        QVERIFY(QMetaObject::invokeMethod(menu, "close"));
+        QTest::qWait(80);
+        QVERIFY(!address->property("visible").toBool());
+        QVERIFY(!name->property("visible").toBool());
+        QVERIFY(!backend.searchActive());
     }
     void searchAndRecovery() {
         Translator translator(dir.filePath("language"));
@@ -1730,6 +1850,52 @@ private slots:
         QVERIFY(!(backend.playbackControls() & 4));
         QVERIFY(player->loaded());
         press(Qt::Key_Escape);
+    }
+    void playbackCycles() {
+        const int cycles = qEnvironmentVariableIntValue("TV_PLAY_CYCLES");
+        if (!cycles) QSKIP("Run the repeated playback test on an isolated Wayland seat");
+        QVERIFY(cycles >= 2 && cycles <= 100);
+        const bool reuse = qEnvironmentVariableIsSet("TV_REUSE_PLAYER");
+        const auto clip = qEnvironmentVariable("TV_TEST_CLIP");
+        QVERIFY(QFileInfo(clip).isFile());
+        const auto url = QUrl::fromLocalFile(clip).toString();
+        Translator translator(dir.filePath("language"));
+        Theme theme(dir.path());
+        Offline offline;
+        Backend backend(nullptr, dir.filePath("cycles.json"), &offline);
+        QQmlApplicationEngine engine;
+        load(engine, backend, theme, translator);
+        QVERIFY(window);
+        QVERIFY(backend.parseSearchJson(results(5), "demo"));
+        press(Qt::Key_Right);
+        QCOMPARE(selected(), 1);
+        auto sample = [](int cycle, const char *stage) {
+            std::fprintf(stderr, "tv-cycle %d %s\n", cycle, stage);
+            std::fflush(stderr);
+            QVERIFY(std::getc(stdin) == '1'); // Wait for the sampler before changing state.
+        };
+        QPointer<MpvItem> player;
+        for (int i = 1; i <= cycles; ++i) {
+            backend.playVideo(url, "Repeat", "StreamHub");
+            QTRY_VERIFY(backend.playing());
+            if (reuse && i > 1) {
+                QVERIFY(player);
+                QCOMPARE(player.data(), window->findChild<MpvItem *>());
+            } else player = window->findChild<MpvItem *>();
+            QVERIFY(player);
+            QTRY_VERIFY_WITH_TIMEOUT(player->loaded() && player->position() >= 1, 6000);
+            sample(i, "playing");
+            if (reuse && i < cycles) continue;
+            press(Qt::Key_Escape);
+            QTRY_VERIFY(!backend.playing());
+            QTRY_VERIFY(player.isNull());
+            QTest::qWait(1000);
+            QCOMPARE(selected(), 1);
+            QCOMPARE(zone(), "grid");
+            sample(i, "idle");
+        }
+        QTest::qWait(30000);
+        sample(cycles, "settled");
     }
     void playback() {
         const auto clip = qEnvironmentVariable("TV_TEST_CLIP");

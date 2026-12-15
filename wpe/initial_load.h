@@ -2,22 +2,28 @@
 
 #include <glib.h>
 #include <functional>
+#include <string>
 #include <utility>
 
 namespace web {
 
-// A deadline for a blank initial window, not for the lifetime of a page.
+// Bound the blank initial window and explicit Retry attempts.
 // A committed document can keep requests open throughout playback. The
 // local Retry document also commits, so track its navigation separately.
 class InitialLoad {
-    enum class Phase { Opening, ErrorRequested, RenderingError, Retry, Active };
-    Phase phase = Phase::Opening;
+    enum class Phase { Page, ErrorRequested, RenderingError, Retry };
+    Phase phase = Phase::Page;
+    bool landed = false;
     guint timer = 0;
     const guint milliseconds;
     std::function<void()> onTimeout;
+    std::string retryTarget;
+
+    void disarm() { g_clear_handle_id(&timer, g_source_remove); }
 
     void arm() {
-        if (timer || phase != Phase::Opening || !onTimeout) return;
+        if (timer || phase != Phase::Page || !onTimeout) return;
+        if (landed && retryTarget.empty()) return;
         timer = g_timeout_add(milliseconds, +[](gpointer data) -> gboolean {
             auto &self = *static_cast<InitialLoad *>(data);
             self.timer = 0;
@@ -39,33 +45,42 @@ public:
         arm();
     }
 
-    void cancel() { g_clear_handle_id(&timer, g_source_remove); }
+    void cancel() {
+        disarm();
+        retryTarget.clear();
+    }
 
-    void retry() {
-        if (phase == Phase::Active) return;
-        phase = Phase::Opening;
+    void retry(std::string address) {
+        // Even after a successful landing, a user-initiated Retry needs
+        // its own deadline. Ordinary in-page navigation stays unbounded.
+        retryTarget = std::move(address);
+        phase = Phase::Page;
         arm();
     }
+
+    std::string retryAddress(const char *fallback) const {
+        return retryTarget.empty() ? std::string(fallback ? fallback : "") : retryTarget;
+    }
+    bool retrying() const { return !retryTarget.empty() && phase == Phase::Page; }
 
     void started() {
         if (phase == Phase::ErrorRequested) {
             phase = Phase::RenderingError;
             return;
         }
-        if (phase == Phase::Retry || phase == Phase::RenderingError) phase = Phase::Opening;
+        phase = Phase::Page;
         arm();
     }
 
     void committed() {
         cancel();
-        if (phase == Phase::Opening) phase = Phase::Active;
-        else if (phase == Phase::ErrorRequested || phase == Phase::RenderingError) phase = Phase::Retry;
+        if (phase == Phase::Page) landed = true;
+        else phase = Phase::Retry;
     }
 
     bool failed() {
-        if (phase == Phase::Active) return true; // ordinary post-startup error
-        if (phase != Phase::Opening) return false;
-        cancel();
+        if (phase != Phase::Page) return false;
+        disarm(); // retain the attempted address for the local Retry page
         phase = Phase::ErrorRequested;
         return true;
     }

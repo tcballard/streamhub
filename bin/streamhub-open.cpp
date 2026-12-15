@@ -1,6 +1,9 @@
 // The desktop entries can raise a running player without mapping another
 // browser, Qt Quick or libmpv. On a miss, exec the real player in this PID.
 #include "../wpe/profile_owner.h"
+#ifdef STREAMHUB_CUSTOM_ACTIVATION
+#include "../wpe/custom_provider.h"
+#endif
 
 #include <gio/gio.h>
 #include <csignal>
@@ -35,11 +38,14 @@ Result activateNative(bool youtube) {
     return Result::Unconfirmed;
 }
 
-bool activateProvider(const web::Site *site) {
+bool activateProvider(const web::Site *site, [[maybe_unused]] const char *id) {
     const auto *runtime = g_getenv("XDG_RUNTIME_DIR");
     if (!runtime || !*runtime) return false;
     g_autofree char *profile = g_build_filename(g_get_user_data_dir(), "streamhub", "wpe", "data", nullptr);
     const auto *token = g_getenv("XDG_ACTIVATION_TOKEN");
+#ifdef STREAMHUB_CUSTOM_ACTIVATION
+    if (!site) return web::ProfileOwner::activateSaved(profile, runtime, id, token ? token : "");
+#endif
     return web::ProfileOwner::activateExisting(profile, runtime, site, token ? token : "");
 }
 
@@ -62,7 +68,7 @@ int main(int argc, char **argv) {
             std::fputs("StreamHub did not confirm activation\n", stderr);
             return 1;
         }
-    } else if (site && activateProvider(site)) {
+    } else if (activateProvider(site, id)) {
         return 0;
     }
     if (previous != SIG_ERR) std::signal(SIGPIPE, previous);
@@ -75,8 +81,7 @@ int main(int argc, char **argv) {
     const char *program = hub ? "streamhub" : youtube ? "streamhub-youtube" : "streamhub-wpe";
     g_autofree char *target = g_build_filename(dir, program, nullptr);
     if (hub || youtube) execl(target, target, static_cast<char *>(nullptr));
-    // Custom shortcuts contain only the ID. Always recheck the current
-    // settings in WPE, even when a matching window is already open.
+    // On a miss WPE resolves the ID again before creating any window.
     else execl(target, target, "--provider", id, static_cast<char *>(nullptr));
     std::perror("Cannot start the matching StreamHub player");
     return 1;

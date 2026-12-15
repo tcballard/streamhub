@@ -1316,7 +1316,10 @@ ApplicationWindow {
         onSubmit: text => {
             tvServices.customName = text
             addressInput.query = ""
-            Qt.callLater(() => addressInput.open())
+            Qt.callLater(() => {
+                if (tvServices.visible && tvServices.customName === text && !nameInput.visible)
+                    addressInput.open()
+            })
         }
     }
     TvSearch {

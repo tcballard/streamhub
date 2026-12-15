@@ -51,6 +51,8 @@ For an existing installation, follow the [reversible provider installer](docs/pr
 
 Use CMake 3.21+, Qt 6 with Quick, Quick Controls, DBus, SVG and Test, libmpv, libopus, SQLite, OpenSSL, GLib with GIO (`gio-2.0`) and pkg-config. The development and release presets use Ninja. The build script detects ccache. Set `BUILD_JOBS` to override eight parallel jobs. WPE WebKit 2.0 with WPE Platform and json-c builds the lightweight web player.
 
+When Qt provides `qmlcachegen`, the players also embed precompiled QML for faster first launch. The original sources stay in the resources for fallback. To compare with a source-only build, configure CMake with `-DSTREAMHUB_PRECOMPILE_QML=OFF` or run `STREAMHUB_PRECOMPILE_QML=0 bin/build arm`. The ARM build skips precompilation when the host tool and SDK Qt versions differ.
+
 ```bash
 ./bin/build
 ./bin/test
@@ -79,7 +81,7 @@ The matching `streamhub-siri-remote --tv` profile needs the Omarchy TV labwc bin
 
 ### Historical Apple TV HD checks, 12 December 2026
 
-These measurements predate the separate provider launchers. The [provider validation report](docs/provider-validation.md) separates XPS measurements from the pending j42d hardware tests.
+These measurements predate the separate provider launchers. See the [latest XPS results](docs/xps-validation.md) for startup, focus and sustained playback. The [compatibility matrix](docs/provider-validation.md) lists the pending j42d hardware tests.
 
 On j42d, local H.264 clips at 480p, 720p and 1080p played at 30 fps with zero dropped frames and about 36%, 47% and 68% CPU use respectively. A one-minute 720p run averaged 29.95 fps with zero drops. The saved automatic limit is 720p. A temporary muted native YouTube diagnostic returned 20 search results and played a public Blender clip at 720p and 23.98 fps for about nine seconds.
 

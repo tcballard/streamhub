@@ -13,7 +13,7 @@
 namespace web {
 
 // Only stable IDs may be used in an app ID or FIFO name. The launcher
-// checks the grammar here and WPE resolves the current settings separately.
+// checks the grammar here before looking up the current settings.
 inline bool customId(std::string_view id) {
     if (id.size() > 48 || id.substr(0, 7) != "custom-") return false;
     bool word = false;
@@ -110,6 +110,19 @@ class ProfileOwner {
 
     std::string pending;
 
+    // No creation, locking or release requests. A stale FIFO has no reader,
+    // so the non-blocking open fails. Callers handle SIGPIPE on owner exit.
+    static bool activateMatch(const char *profile, const char *runtimeRoot, const Site *site,
+                              const std::string &token) {
+        if (!profile || !runtimeRoot || !*runtimeRoot) return false;
+        struct stat status{};
+        if (stat(profile, &status)) return false;
+        const auto path = runtimePath(runtimeRoot, status);
+        if (path.empty() || !privateRuntime(path)) return false;
+        const int fd = channel(activationPath(path, site), O_WRONLY);
+        return fd >= 0 && sendActivation(fd, token);
+    }
+
 public:
     enum class Result { Primary, Activated, Busy, NotReady, Error };
     // Preparing a replacement may need a display. A matching provider can
@@ -130,19 +143,13 @@ public:
     // The lightweight launcher may raise a matching, already open window.
     // Only built-ins can skip loading settings. A custom service may have
     // been disabled or removed since its window opened.
-    // No creation, locking or release requests. A stale FIFO has no reader,
-    // so the non-blocking open fails. Callers handle SIGPIPE on owner exit.
     static bool activateExisting(const char *profile, const char *runtimeRoot, const Site *site,
                                  const std::string &token) {
-        if (!profile || !runtimeRoot || !*runtimeRoot || !site || !site->id || site != provider(site->id))
-            return false;
-        struct stat status{};
-        if (stat(profile, &status)) return false;
-        const auto path = runtimePath(runtimeRoot, status);
-        if (path.empty() || !privateRuntime(path)) return false;
-        const int fd = channel(activationPath(path, site), O_WRONLY);
-        return fd >= 0 && sendActivation(fd, token);
+        return site && site->id && site == provider(site->id)
+            && activateMatch(profile, runtimeRoot, site, token);
     }
+    static bool activateSaved(const char *profile, const char *runtimeRoot, const char *id,
+                              const std::string &token);
 
     Result acquire(const char *profile, const char *runtimeRoot, const Site *site,
                    const std::string &token, int timeoutMs = 5000) {

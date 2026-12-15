@@ -6,7 +6,7 @@ import re
 import time
 
 
-def render_stats(pid, node):
+def render_stats(pid, node, *, memory=False):
     # Linux per-client DRM counters are cumulative. A duplicated FD refers
     # to the same client. Only report the benchmark process and known fields.
     proc = Path("/proc") / str(pid)
@@ -19,10 +19,17 @@ def render_stats(pid, node):
         except FileNotFoundError:
             continue
         match = re.search(r"^drm-client-id:\s+(\d+)", info, re.M)
-        clients[match[1] if match else fd.name] = {
-            engine: int(value)
-            for engine, value in re.findall(r"^drm-engine-([\w-]+):\s+(\d+) ns", info, re.M)
-        }
+        key = match[1] if match else fd.name
+        if memory:
+            clients[key] = {
+                region: int(value)
+                for region, value in re.findall(r"^drm-resident-([\w-]+):\s+(\d+) KiB", info, re.M)
+            }
+        else:
+            clients[key] = {
+                engine: int(value)
+                for engine, value in re.findall(r"^drm-engine-([\w-]+):\s+(\d+) ns", info, re.M)
+            }
     if not clients:
         raise RuntimeError("benchmark did not open the selected render node")
     return clients
@@ -33,10 +40,13 @@ def process_sample(pid):
     proc = Path("/proc") / str(pid)
     fields = (proc / "stat").read_text().rsplit(")", 1)[1].split()
     status = (proc / "status").read_text()
+    memory = (proc / "smaps_rollup").read_text()
     return {
         "clock": time.monotonic(),
         "ticks": int(fields[11]) + int(fields[12]),
-        "pss_kib": int(re.search(r"^Pss:\s+(\d+)", (proc / "smaps_rollup").read_text(), re.M)[1]),
+        "pss_kib": int(re.search(r"^Pss:\s+(\d+)", memory, re.M)[1]),
+        **{key.lower() + "_kib": int(value) for key, value in re.findall(
+            r"^(Pss_Anon|Pss_File|Pss_Shmem|Private_Dirty):\s+(\d+)", memory, re.M)},
         "rss_kib": int(re.search(r"^VmRSS:\s+(\d+)", status, re.M)[1]),
         "threads": int(re.search(r"^Threads:\s+(\d+)", status, re.M)[1]),
     }

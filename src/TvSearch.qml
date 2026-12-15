@@ -6,6 +6,7 @@ Popup {
     objectName: "tvSearch"
     anchors.centerIn: Overlay.overlay
     modal: true
+    closePolicy: Popup.CloseOnPressOutside
     Overlay.modal: Rectangle { color: "#a3000000" }
     focus: true
     padding: 24
@@ -89,7 +90,7 @@ Popup {
             if (event.key === Qt.Key_Left || event.key === Qt.Key_Right ||
                 event.key === Qt.Key_Up || event.key === Qt.Key_Down) keyboard.remoteEditing = false
             switch (event.key) {
-            case Qt.Key_Back: case Qt.Key_Escape: keyboard.close(); break
+            case Qt.Key_Back: case Qt.Key_Escape: if (!event.isAutoRepeat) keyboard.close(); break
             case Qt.Key_Up: keyboard.selection = (keyboard.selection + keyboard.cells.length - 10) % keyboard.cells.length; break
             case Qt.Key_Down: keyboard.selection = (keyboard.selection + 10) % keyboard.cells.length; break
             case Qt.Key_Left: keyboard.selection += keyboard.selection % 10 === 0 ? 9 : -1; break

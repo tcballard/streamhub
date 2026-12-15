@@ -37,6 +37,38 @@ inline void watchHistoryFocus(WebKitWebView *view) {
     return (hash & 0x7fffffff) || 1;
   };
 
+  // Spatial navigation and scrollIntoView expose the link's box. The
+  // programme's focus ring extends beyond it and can be cut off at 720p.
+  addEventListener('focus', e => {
+    const a = e.target?.closest?.('a[href]');
+    if (!token(a)) return;
+    requestAnimationFrame(() => {
+      if (document.activeElement !== a || !a.matches(':focus-visible')) return;
+      const rect = a.getBoundingClientRect();
+      const edge = 12;
+      const offset = (start, size, space) => {
+        if (!size || size + 2 * edge > space) return 0;
+        return start < edge ? Math.floor(start - edge) : Math.max(0, Math.ceil(start + size + edge - space));
+      };
+      const top = offset(rect.top, rect.height, innerHeight);
+      if (top) scrollBy({top, behavior:'instant'});
+      // The nearest horizontally scrolling row can clip the sides even
+      // when the card is in the middle of the screen. Leave carousels
+      // with script-controlled transforms or hidden overflow alone.
+      for (let row = a.parentElement; row && row !== document.body; row = row.parentElement) {
+        if (!row.clientWidth || row.scrollWidth <= row.clientWidth ||
+            !['auto','scroll'].includes(getComputedStyle(row).overflowX)) continue;
+        const x = rect.left - row.getBoundingClientRect().left - row.clientLeft;
+        // WPE consumes the first arrow to scroll if the next link is
+        // entirely offscreen. Centre a clipped selection so the adjacent
+        // cards remain reachable with one press.
+        if (offset(x, rect.width, row.clientWidth))
+          row.scrollBy({left:x + (rect.width - row.clientWidth) / 2, behavior:'instant'});
+        break;
+      }
+    });
+  }, true);
+
   // A later key or pointer takes priority over the asynchronous reply.
   let generation = 0, timer, frame, observer;
   function stop() {

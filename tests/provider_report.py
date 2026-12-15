@@ -46,7 +46,7 @@ if __name__ == "__main__":
         if args.reopens:
             rows = json.loads((args.reopens / (app + "-reopens.json")).read_text())
             for key, title in (("exit_ms", "launcher exit"), ("cpu_ms", "launcher CPU"),
-                               ("captured_ms", "frame after launcher exit")):
+                               ("captured_ms", "captured frame")):
                 compare(f"{name} {title}", *[[r[key] for r in rows if r["mode"] == mode]
                                             for mode in ("direct", "shortcut")])
     if args.shell:

@@ -1,12 +1,16 @@
 #include "waylandidle.h"
 #include "backend.h"
+#include <QGuiApplication>
+#include <QProcess>
+#include <QStandardPaths>
 #include <QWindow>
 
-#ifdef STREAMHUB_WAYLAND_IDLE
-#include <QGuiApplication>
+#ifdef STREAMHUB_WAYLAND_DISPLAY
 #include <QtGui/qguiapplication_platform.h>
-#include <qpa/qplatformwindow_p.h>
 #include <wayland-client.h>
+#endif
+#ifdef STREAMHUB_WAYLAND_IDLE
+#include <qpa/qplatformwindow_p.h>
 #include "streamhub-idle.h"
 #ifdef STREAMHUB_WAYLAND_IDENTITY
 #include "streamhub-xdg.h"
@@ -72,6 +76,60 @@ public:
 }
 
 #endif
+
+WindowActivation::WindowActivation(QWindow *window) : QObject(window), window(window) {
+    check.setSingleShot(true);
+    connect(&check, &QTimer::timeout, this, [window] {
+        if (window->isActive() || !window->isVisible()) return;
+        const auto pid = QString::number(QCoreApplication::applicationPid());
+        if (qEnvironmentVariableIsSet("SWAYSOCK"))
+            QProcess::startDetached("swaymsg", {"-q", "[pid=" + pid + "]", "focus"});
+        else if (qEnvironmentVariableIsSet("HYPRLAND_INSTANCE_SIGNATURE"))
+            QProcess::startDetached("hyprctl", {"dispatch", "focuswindow", "pid:" + pid});
+        else if (!QStandardPaths::findExecutable("wlrctl").isEmpty())
+            QProcess::startDetached("wlrctl", {"toplevel", "focus",
+                "app_id:" + QGuiApplication::desktopFileName()});
+    });
+}
+
+WindowActivation::~WindowActivation() { cancel(); }
+
+void WindowActivation::cancel() {
+    check.stop();
+#ifdef STREAMHUB_WAYLAND_DISPLAY
+    if (pending) wl_callback_destroy(pending);
+    pending = nullptr;
+#endif
+}
+
+void WindowActivation::request() {
+    cancel();
+    window->requestActivate();
+    if (!QGuiApplication::platformName().startsWith("wayland")) return;
+#ifdef STREAMHUB_WAYLAND_DISPLAY
+    // A D-Bus activation can overtake the compositor's keyboard leave.
+    // Fence already queued events without blocking the UI or watching for
+    // future focus changes. Qt processes the resulting state on its next turn.
+    auto *app = qGuiApp->nativeInterface<QNativeInterface::QWaylandApplication>();
+    if (window->isActive() && app && app->display()) {
+        static const wl_callback_listener listener = {
+            [](void *data, wl_callback *callback, uint32_t) {
+                auto *self = static_cast<WindowActivation *>(data);
+                wl_callback_destroy(callback);
+                self->pending = nullptr;
+                self->check.start(0);
+            }
+        };
+        pending = wl_display_sync(app->display());
+        if (pending && wl_callback_add_listener(pending, &listener, this) == 0) {
+            wl_display_flush(app->display());
+            return;
+        }
+        cancel();
+    }
+#endif
+    check.start(0);
+}
 
 PlaybackActivity::PlaybackActivity(QWindow *window, Backend *backend, int timeoutMs)
     : QObject(window) {

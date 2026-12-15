@@ -12,6 +12,8 @@ Open **YouTube (StreamHub)** or **BBC iPlayer** directly from the Omarchy applic
 
 Open **Apps & accounts** with **Ctrl+,**, the TV sidebar **+** or the compact **Apps** button. Select a name to open it. Use Up and Down for providers, Left and Right for actions, Select to confirm and Menu to return. The manager remembers the last provider for the session. On a compact screen, use Left and Right to move between the four bottom actions. On a wider screen the sidebar scrolls to keep the current service in view.
 
+On the desktop or a compact screen, Up from the first provider reaches Close. Down from the last provider reaches **Custom app** or **YouTube login**. Back returns to the action that opened the page. Forget requires a second, distinct press. Moving away cancels the confirmation.
+
 - **Add app** creates a launcher and adds the provider to the sidebar. Existing Hub-only preferences stay in place until changed.
 - **Hide app** removes the launcher and hides the web provider in the Hub. It keeps settings, history and accounts. YouTube remains the Hub home view. **Hide in hub** removes a sidebar-only service. A hidden built-in provider stays hidden if an update later includes its launcher. Choose **Add app** to bring it back.
 - **Custom app** or **Custom service** on TV adds a media server. Use a stable web address without credentials, tokens or temporary links. Prefer HTTPS. On TV, use the Shift key for case-sensitive paths and the two punctuation rows for addresses. The remote’s YouTube search session cannot edit setup fields. Sign in on the service itself. **Forget** removes a custom definition after confirmation. Sign out in the service to end an account session.
@@ -31,7 +33,7 @@ The CLI runs locally without a player. Its `enabled` flag denotes a visible shor
 
 ## What runs
 
-The desktop entries use a small GLib launcher. It contacts the native owner on the session bus or asks the same web provider to raise its window. With no matching owner it replaces itself with the player from the same installation. A delayed native reply does not trigger a duplicate command. The launcher adds no idle process. The direct commands `streamhub`, `streamhub-youtube` and `streamhub-wpe --provider iplayer` still work. Home can raise a matched window directly through Quickshell. See [the separate timings for each path](provider-performance.md).
+The desktop entries use a small GLib launcher. It contacts the native owner on the session bus or asks the same web provider to raise its window. For a custom app, it reads the current private service definition and checks the enabled flag and endpoint before reusing the window. With no matching owner it replaces itself with the player from the same installation. A delayed native reply does not trigger a duplicate command. The launcher adds no idle process. The direct commands `streamhub`, `streamhub-youtube` and `streamhub-wpe --provider iplayer` still work. Home can raise a matched window directly through Quickshell. See [the separate timings for each path](provider-performance.md).
 
 YouTube uses Qt Quick, the C++ InnerTube client and a player created only during playback. The desktop YouTube executable omits Qt WebEngine. ARM uses one executable for the hub and YouTube. The launcher passes `--youtube` to that executable. No background launcher or indexing service runs.
 
@@ -69,7 +71,7 @@ A failed first media open after a playable YouTube response can request one fres
 
 ### TV remote and audio focus
 
-[Omarchy TV Remote](https://github.com/tcballard/omarchy-tv-remote) 0.8 uses a single adaptive QML plugin and the same C++17 controller source on ARM64 and x86-64. A dedicated key on each controller opens one pinned OpenSSH connection while the panel is visible. The TV runs a restricted native receiver. Python is used for setup and tests. Local playback continues with the controller closed. Existing paired 0.7 installations can retain their matching receiver. Custom web controls and typing require the [0.8.1 receiver upgrade](https://github.com/tcballard/omarchy-tv-remote/blob/main/docs/maintenance.md#custom-streamhub-apps) after any paired migration.
+[Omarchy TV Remote](https://github.com/tcballard/omarchy-tv-remote) 0.8 uses a single adaptive QML plugin and the same C++17 controller source on ARM64 and x86-64. A dedicated key on each controller opens one pinned OpenSSH connection while the panel is visible. The TV runs a restricted native receiver. Python is used for setup and tests. Local playback continues with the controller closed. Existing paired 0.7 installations can retain their matching receiver. Custom web controls and typing require receiver 0.8.1 or later. The [0.8.2 receiver upgrade](https://github.com/tcballard/omarchy-tv-remote/blob/main/docs/maintenance.md#custom-streamhub-apps) also cancels pending actions on disconnect. Finish any paired migration first.
 
 On iPlayer in TV mode, pressing Select on a programme records a numeric link identifier on the current WebKit history item. When Back rebuilds the list, the browser can focus the same programme even if the order changed. Focus restoration yields to new input, another focused control or a modal. It keeps no page contents or links on disk and adds no persistent background polling.
 
@@ -295,7 +297,9 @@ python3 -B tests/wpe_wayland.py build/apps/streamhub-wpe --hub-entry --out "$out
 python3 -B tests/wpe_wayland.py build/apps/streamhub-wpe --hub-entry --hub-activation --out "$out/hub-activation"
 python3 -B tests/wpe_wayland.py build/apps/streamhub-wpe --hub-entry --hub-embedded --out "$out/hub-embedded"
 python3 -B tests/wpe_wayland.py build/apps/streamhub-wpe --custom-entry --form phone --out "$out/custom"
+python3 -B tests/wpe_wayland.py build/apps/streamhub-wpe --custom-entry --custom-reopens 12 --out "$out/custom-tv"
 python3 -B tests/provider_wayland.py build/apps --form tv --refocus-cycles 24 --out "$out/refocus"
+python3 -B tests/provider_wayland.py build/apps --form tv --leave-cycles 2 --out "$out/departures"
 ```
 
 To exercise the installed desktop entries themselves, use the following from the checkout on the XPS. The harness gives gtk-launch an isolated registry with just the two shortcuts, their icons and matching binaries. It verifies the focused app ID, executable, title, visual response to a key and process cleanup. Each cycle opens the public YouTube and BBC homepages. The first command can also use `--form phone`, `tablet`, `laptop` or `desktop`. Use the second for repeated launches on a shared disposable profile.
@@ -316,6 +320,14 @@ python3 -B tests/provider_wayland.py build/apps --play-public --height 720 \
     --clocked-audio --render-node /dev/dri/renderD128 --out "$out/live"
 ```
 
+To check repeated starts and returns, use the test receiver with a private compositor. The test traverses the first four cards, checks that playback advances and returns to the same card each time. It records the actual stream height and memory after every stop. Leave out `--require-height` because results may offer different resolutions.
+
+```bash
+python3 -B tests/provider_wayland.py build/apps --form tv --play-public --play-cycles 10 \
+    --receiver ../omarchy-tv-remote/build/host/test-link --clocked-audio --height 720 \
+    --render-node /dev/dri/renderD128 --out "$out/repeated"
+```
+
 For an extended run, use a visible result whose duration exceeds the requested time. Duration matching requires ImageMagick and Tesseract. The public catalogue can change. The harness fails if there is no matching result or the requested resolution is unavailable. It records display and decoder counters, cache waits, per-thread CPU, available DRM engine counters and save timings. Media addresses and raw mpv diagnostics stay out of the report.
 
 ```bash
@@ -332,6 +344,7 @@ For browser tests, point `web` at the staged or installed helper with working me
 web="$HOME/.local/bin/streamhub-wpe"
 receiver=../omarchy-tv-remote/build/host/test-link
 python3 -B tests/wpe_wayland.py "$web" --form tv --recovery --receiver "$receiver" --out "$out/web"
+python3 -B tests/wpe_wayland.py "$web" --form tv --retry-after-commit --receiver "$receiver" --out "$out/retry"
 python3 -B tests/wpe_landing.py "$web" iplayer --form phone --out "$out/public-phone" \
     --render-node /dev/dri/renderD128
 ```
@@ -371,6 +384,9 @@ For an XPS endurance run, first generate the local test clips with `../orchard-d
 ```bash
 bin/test-headless bench --youtube --seconds 1805 --threads --build "$HOME/.local/bin" \
     --clip "$HOME/.local/state/orch-dev/720.mp4" --render-node /dev/dri/renderD128 --out "$out/long"
+bin/test-headless cycles --build build/apps --render-node /dev/dri/renderD128 --cycles 40 --out "$out/cycles"
+bin/test-headless cycles --build build/apps --render-node /dev/dri/renderD128 --cycles 40 \
+    --system-allocator --out "$out/allocator-control"
 python3 -IB tests/cache_budget.py --build "$HOME/.local/bin" --render-node /dev/dri/renderD128 \
     --out "$out/continuous" --seconds 1805
 ```

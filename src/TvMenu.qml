@@ -20,6 +20,7 @@ Popup {
     readonly property int chrome: 84 + (footer ? 36 : 0)
     height: chrome + rowHeight * Math.min(rows.length, Math.max(1, Math.floor((parent.height - 56 - chrome) / rowHeight)))
     modal: true
+    closePolicy: Popup.CloseOnPressOutside
     focus: true
     padding: small ? 12 : 22
     enter: Transition {}
@@ -59,7 +60,7 @@ Popup {
             case Qt.Key_Left: menu.column = Math.max(0, menu.column - 1); break
             case Qt.Key_Right: menu.column = Math.max(0, Math.min(menu.actions.length - 1, menu.column + 1)); break
             case Qt.Key_Return: case Qt.Key_Enter: if (!event.isAutoRepeat) menu.activate(); break
-            case Qt.Key_Back: case Qt.Key_Escape: menu.close(); break
+            case Qt.Key_Back: case Qt.Key_Escape: if (!event.isAutoRepeat) menu.close(); break
             default: event.accepted = false
             }
         }

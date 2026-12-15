@@ -35,22 +35,29 @@ Popup {
         list.positionViewAtIndex(list.currentIndex, ListView.Contain)
         list.forceActiveFocus()
     }
+    function focusPage() {
+        if (page === "add") nameField.forceActiveFocus()
+        else if (page === "login") signIn.forceActiveFocus()
+        else if (page === "detail") extraAction.forceActiveFocus()
+        else list.forceActiveFocus()
+    }
     function showPage(next) {
         page = next
         notice = ""
         confirm = false
-        if (next === "add") nameField.forceActiveFocus()
-        else if (next === "login") signIn.forceActiveFocus()
-        else if (next === "detail") extraAction.forceActiveFocus()
-        else selectRow(list.currentIndex, 1)
+        focusPage()
     }
     function back() {
         if (browsing) close()
         else {
+            const previous = page
             nameField.clear()
             urlField.clear()
             Qt.inputMethod.hide()
             showPage("apps")
+            if (previous === "add") newApp.forceActiveFocus()
+            else if (previous === "login") login.forceActiveFocus()
+            else selectRow(list.currentIndex, list.currentItem?.more ? 2 : 1)
         }
     }
     function activate(index, action) {
@@ -81,6 +88,10 @@ Popup {
         back()
         selectRow(list.count - 1, 0)
     }
+    function guardField(event) {
+        if (event.isAutoRepeat && (event.key === Qt.Key_Return || event.key === Qt.Key_Enter))
+            event.accepted = true
+    }
     onAboutToShow: {
         page = "apps"
         backend.refreshProviderApps()
@@ -100,17 +111,17 @@ Popup {
 
     component Action: AbstractButton {
         id: action
-        property bool primary: false
         property bool chosen: false
         property bool outlined: false
-        readonly property bool marked: chosen || visualFocus || primary
+        readonly property bool marked: chosen || activeFocus
         implicitWidth: Math.max(44, label.implicitWidth + 22)
         implicitHeight: 44
         padding: 0
         focusPolicy: Qt.StrongFocus
         opacity: enabled ? 1 : 0.5
-        Keys.onReturnPressed: click()
-        Keys.onEnterPressed: click()
+        Keys.onReturnPressed: event => { if (!event.isAutoRepeat) click() }
+        Keys.onEnterPressed: event => { if (!event.isAutoRepeat) click() }
+        Keys.onSpacePressed: event => { if (!event.isAutoRepeat) click() }
         background: Rectangle {
             color: action.marked ? theme.accent : action.hovered || action.down ? theme.colors.selection : "transparent"
             border.width: action.outlined || action.visualFocus ? 1 : 0
@@ -142,9 +153,12 @@ Popup {
             Layout.fillWidth: true
             spacing: 4
             Action {
+                id: backButton
                 visible: !manager.browsing
                 text: "←"
                 Accessible.name: qsTr("Back")
+                Keys.onRightPressed: closeButton.forceActiveFocus()
+                Keys.onDownPressed: manager.focusPage()
                 onClicked: manager.back()
             }
             Label {
@@ -159,9 +173,12 @@ Popup {
                 elide: Text.ElideRight
             }
             Action {
+                id: closeButton
                 objectName: "closeManager"
                 text: "×"
                 Accessible.name: qsTr("Close")
+                Keys.onLeftPressed: if (backButton.visible) backButton.forceActiveFocus()
+                Keys.onDownPressed: manager.focusPage()
                 onClicked: manager.close()
             }
         }
@@ -183,8 +200,14 @@ Popup {
             Keys.onPressed: event => {
                 event.accepted = true
                 switch (event.key) {
-                case Qt.Key_Up: manager.selectRow(currentIndex - 1, Math.min(manager.column, 1)); break
-                case Qt.Key_Down: manager.selectRow(currentIndex + 1, Math.min(manager.column, 1)); break
+                case Qt.Key_Up:
+                    if (currentIndex === 0) closeButton.forceActiveFocus()
+                    else manager.selectRow(currentIndex - 1, Math.min(manager.column, 1))
+                    break
+                case Qt.Key_Down:
+                    if (currentIndex === count - 1) (manager.column === 0 ? newApp : login).forceActiveFocus()
+                    else manager.selectRow(currentIndex + 1, Math.min(manager.column, 1))
+                    break
                 case Qt.Key_Left: manager.column = Math.max(currentItem && currentItem.hiddenCustom ? 1 : 0, manager.column - 1); break
                 case Qt.Key_Right: manager.column = Math.min(currentItem && currentItem.more ? 2 : 1, manager.column + 1); break
                 case Qt.Key_Home: manager.selectRow(0, 1); break
@@ -321,8 +344,10 @@ Popup {
                 objectName: "customNameField"
                 Layout.fillWidth: true
                 Layout.preferredHeight: manager.shortPanel ? 42 : 52
-                maximumLength: 96
                 placeholderText: qsTr("Name (e.g. Plex)")
+                Keys.onPressed: event => manager.guardField(event)
+                Keys.onUpPressed: backButton.forceActiveFocus()
+                Keys.onDownPressed: urlField.forceActiveFocus()
                 onAccepted: urlField.forceActiveFocus()
             }
             TextField {
@@ -330,13 +355,16 @@ Popup {
                 objectName: "customUrlField"
                 Layout.fillWidth: true
                 Layout.preferredHeight: manager.shortPanel ? 42 : 52
-                maximumLength: 8190
                 placeholderText: qsTr("https://...")
                 inputMethodHints: Qt.ImhUrlCharactersOnly | Qt.ImhNoPredictiveText
+                Keys.onPressed: event => manager.guardField(event)
+                Keys.onUpPressed: nameField.forceActiveFocus()
+                Keys.onDownPressed: if (addApp.enabled) addApp.forceActiveFocus()
                 onAccepted: manager.saveCustom()
             }
         }
         GridLayout {
+            id: loginGrid
             visible: manager.page === "login"
             Layout.fillWidth: true
             columnSpacing: 6
@@ -344,9 +372,12 @@ Popup {
             columns: manager.shortPanel ? 2 : 1
             Action {
                 id: signIn
+                objectName: "loginSignIn"
                 Layout.columnSpan: parent.columns
                 Layout.fillWidth: true
                 outlined: true
+                Keys.onUpPressed: backButton.forceActiveFocus()
+                Keys.onDownPressed: loginChoices.itemAt(0)?.forceActiveFocus()
                 text: qsTr("Sign in")
                 onClicked: { manager.close(); backend.openYouTubeWeb() }
             }
@@ -357,11 +388,21 @@ Popup {
                 font.pixelSize: 14
             }
             Repeater {
+                id: loginChoices
                 model: manager.page === "login" ? [{name: qsTr("Off"), spec: ""}, {name: "Chromium", spec: "chromium+gnomekeyring"},
                         {name: "Chrome", spec: "chrome+gnomekeyring"}, {name: "Firefox", spec: "firefox"}] : []
                 delegate: Action {
                     required property var modelData
+                    required property int index
+                    objectName: "loginChoice" + index
                     Layout.fillWidth: true
+                    Keys.onUpPressed: {
+                        if (index < loginGrid.columns) signIn.forceActiveFocus()
+                        else loginChoices.itemAt(index - loginGrid.columns)?.forceActiveFocus()
+                    }
+                    Keys.onDownPressed: loginChoices.itemAt(index + loginGrid.columns)?.forceActiveFocus()
+                    Keys.onLeftPressed: if (index % loginGrid.columns) loginChoices.itemAt(index - 1).forceActiveFocus()
+                    Keys.onRightPressed: if ((index + 1) % loginGrid.columns) loginChoices.itemAt(index + 1)?.forceActiveFocus()
                     text: (backend.cookieBrowser === modelData.spec ? "✓  " : "") + modelData.name
                     onClicked: {
                         backend.setCookieBrowser(modelData.spec)
@@ -382,6 +423,8 @@ Popup {
             }
             Action {
                 id: extraAction
+                onActiveFocusChanged: if (!activeFocus) manager.confirm = false
+                Keys.onUpPressed: backButton.forceActiveFocus()
                 Layout.fillWidth: true
                 outlined: true
                 text: manager.detail.custom ? (manager.confirm ? qsTr("Confirm removal") : qsTr("Forget")) : qsTr("Hide in hub")
@@ -400,7 +443,8 @@ Popup {
         }
         Item { Layout.fillHeight: true; visible: !manager.browsing }
         Label {
-            text: backend.providerError || manager.notice
+            text: manager.page === "add" && addApp.tooLong
+                ? qsTr("Shorten the name or address.") : backend.providerError || manager.notice
             visible: !!text
             textFormat: Text.PlainText
             wrapMode: Text.Wrap
@@ -416,15 +460,20 @@ Popup {
                 objectName: "newApp"
                 Layout.fillWidth: true
                 Layout.preferredWidth: 1
-                primary: true
+                outlined: true
+                Keys.onUpPressed: manager.selectRow(list.currentIndex, 0)
+                Keys.onRightPressed: login.forceActiveFocus()
                 text: "+ " + qsTr("Custom app")
                 onClicked: manager.showPage("add")
             }
             Action {
+                id: login
                 objectName: "youtubeLogin"
                 Layout.fillWidth: true
                 Layout.preferredWidth: 1
                 outlined: true
+                Keys.onUpPressed: manager.selectRow(list.currentIndex, 1)
+                Keys.onLeftPressed: newApp.forceActiveFocus()
                 text: qsTr("YouTube login")
                 onClicked: manager.showPage("login")
             }
@@ -435,8 +484,11 @@ Popup {
             Layout.fillWidth: true
             visible: manager.page === "add"
             text: qsTr("Add app")
-            primary: true
-            enabled: !!nameField.text.trim() && !!urlField.text.trim()
+            outlined: true
+            Keys.onUpPressed: urlField.forceActiveFocus()
+            // TextField.maximumLength would silently accept a pasted prefix.
+            readonly property bool tooLong: nameField.text.length > 96 || urlField.text.length > 8190
+            enabled: !tooLong && !!nameField.text.trim() && !!urlField.text.trim()
             onClicked: manager.saveCustom()
         }
     }

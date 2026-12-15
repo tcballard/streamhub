@@ -1,0 +1,22 @@
+#!/bin/bash
+# Compile one copy of the UI bytecode using the same resource paths as
+# resources.qrc. Keep the original QML available for Qt version changes.
+set -euo pipefail
+output=$1
+rcc=$2
+compiler=$3
+tmp=$(mktemp -d "${output}.XXXXXX")
+trap 'rm -rf -- "$tmp"' EXIT
+"$rcc" --list-mapping src/resources.qrc | LC_ALL=C sort > "$tmp/files"
+paths=()
+while IFS=$'\t' read -r resource source; do
+    [[ $resource == :/*.qml ]] || continue
+    path=${resource#:}
+    paths+=("$path")
+    "$compiler" --only-bytecode --resource-path "$path" -o "$tmp/unit.cpp" "$source"
+    cat "$tmp/unit.cpp" >> "$tmp/ui.cpp"
+done < "$tmp/files"
+(( ${#paths[@]} ))
+"$compiler" --resource-name streamhub_ui -o "$tmp/qmlcache_loader.cpp" "${paths[@]}"
+cat "$tmp/qmlcache_loader.cpp" >> "$tmp/ui.cpp"
+mv -- "$tmp/ui.cpp" "$output"

@@ -9,13 +9,13 @@ import argparse
 import json
 import os
 import re
-from resource import RUSAGE_CHILDREN, getrusage
 import select
 import statistics
 import subprocess as sp
 import tempfile
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, nullcontext
 from pathlib import Path
 
@@ -455,7 +455,8 @@ context.objects = [
     env.update(WAYLAND_DISPLAY=display.name, SWAYSOCK=str(ipc))
     outputs = json.loads(call("swaymsg", "-rt", "get_outputs"))
     assert len(outputs) == 1 and outputs[0]["name"].startswith("HEADLESS-") and not apps()
-    spawn("wtype", "-s", str(90000 + 1000 * args.sustain_seconds + 30000 * (args.launch_cycles - 1)))
+    spawn("wtype", "-s", str(90000 + 1000 * args.sustain_seconds
+                             + 30000 * (args.launch_cycles - 1 + args.play_cycles - 1)))
     time.sleep(0.3)
     if args.desktop_entries:
         # Use the real .desktop files with a private registry. Only the
@@ -506,20 +507,34 @@ context.objects = [
             switch_entries(args, shortcuts, spawn, call, apps, shot, root, env)
             return
 
+        if args.reopen_cycles:
+            observer = cleanup.enter_context(ThreadPoolExecutor(max_workers=1))
+
         def reopens(label, window, mapped, command, options):
             """Compare both Exec commands on the same running window.
 
-            The second metric includes child exit, compositor work and
-            screen capture. Neither timing measures the physical panel.
+            Wall times start immediately before spawn, after any settling.
+            exit_ms ends at observed pidfd readiness. cpu_ms is user + system
+            CPU charged by wait4 to that PID, excluding our concurrent probes.
+            Independently, focus_ms ends at the first Sway query reporting
+            the focused owner and captured_ms at the first changed top-left
+            256x128 capture after focus. Both include observation overhead.
+            None of these times measures physical panel presentation.
             """
             def capture():
                 # Capture the top bar at native scale. Downsampling an entire
                 # output here would time the image filter on each sample.
                 return call("grim", "-g", "0,0 256x128", "-t", "ppm", "-")
 
-            def cpu_ms():
-                usage = getrusage(RUSAGE_CHILDREN)
-                return (usage.ru_utime + usage.ru_stime) * 1000
+            def observe(t0, empty):
+                while not (current := mapped()):
+                    assert time.monotonic_ns() - t0 < 4_000_000_000, "no focus"
+                    time.sleep(0.002)
+                focused = (time.monotonic_ns() - t0) / 1e6
+                assert current["pid"] == window["pid"], "different playback owner"
+                while capture() == empty:
+                    assert time.monotonic_ns() - t0 < 4_000_000_000, "no visible return"
+                return focused, (time.monotonic_ns() - t0) / 1e6
 
             trials = []
             for i in range(args.reopen_cycles):
@@ -531,25 +546,23 @@ context.objects = [
                     if args.reopen_settle_ms:
                         time.sleep(args.reopen_settle_ms / 1000)
                         assert not mapped(), "previous activation stole focus"
-                    cpu = cpu_ms()
                     t0 = time.monotonic_ns()
                     child = spawn(args.build / cmd[0], *cmd[1:])
                     fd = os.pidfd_open(child.pid)
                     try:
+                        observation = observer.submit(observe, t0, empty)
                         assert select.select([fd], [], [], 8)[0], "second launch did not return"
+                        elapsed = (time.monotonic_ns() - t0) / 1e6
                     finally:
                         os.close(fd)
-                    assert child.wait() == 0
-                    elapsed = (time.monotonic_ns() - t0) / 1e6
-                    cpu = cpu_ms() - cpu
-                    while not mapped():
-                        assert time.monotonic_ns() - t0 < 4_000_000_000, "no focus"
-                        time.sleep(0.002)
-                    focused = (time.monotonic_ns() - t0) / 1e6
-                    while capture() == empty:
-                        assert time.monotonic_ns() - t0 < 4_000_000_000, "no visible return"
-                    visible = (time.monotonic_ns() - t0) / 1e6
-                    assert mapped() and mapped()["pid"] == window["pid"], "different playback owner"
+                    _, status, usage = os.wait4(child.pid, 0)
+                    # wait4 reaped this child. Keep Popen cleanup from waiting again.
+                    child.returncode = os.waitstatus_to_exitcode(status)
+                    assert child.returncode == 0
+                    cpu = (usage.ru_utime + usage.ru_stime) * 1000
+                    focused, visible = observation.result()
+                    current = mapped()
+                    assert current and current["pid"] == window["pid"], "different playback owner"
                     trials.append(dict(mode=mode, exit_ms=round(elapsed, 3), cpu_ms=round(cpu, 3),
                                        focus_ms=round(focused, 3), captured_ms=round(visible, 3)))
             # Check the actual desktop registry too, outside the timed pairs.
@@ -748,6 +761,18 @@ context.objects = [
                     break
             if index is None:
                 raise RuntimeError("No matching duration in the visible results")
+        def start_result(wire):
+            wire.navigate(b"Select")
+            try:
+                wire.video_state(paused=False)
+            except RuntimeError:
+                # Capture failures before Playing, including service errors.
+                # Persist only the filtered numeric diagnostics.
+                shot("receiver-failure")
+                if args.out:
+                    (args.out / "timings.json").write_text(json.dumps(timings, indent=2) + "\n")
+                raise
+
         with receiver() as wire:
             if wire:
                 wire.expect(b"State Home " + wire.sink + b" 0")
@@ -757,8 +782,7 @@ context.objects = [
                 wire.navigate(b"Right") if wire else key("Right")
             shot("results")
             if wire:
-                wire.navigate(b"Select")
-                wire.video_state(paused=False)
+                start_result(wire)
             else:
                 key("Return")
         playing = lambda: str(properties.Get("org.mpris.MediaPlayer2.Player", "PlaybackStatus"))
@@ -940,6 +964,40 @@ context.objects = [
             time.sleep(2)
             shot("resumed")
             print("PASS live public start, pause, resume")
+            if args.play_cycles > 1:
+                # Reuse one playback owner. Traverse the first row in both
+                # directions, retaining the selected card after every Back.
+                runs = []
+                direction = 1
+                with receiver() as wire:
+                    wire.video_state(paused=False)
+                    for cycle in range(args.play_cycles):
+                        if cycle:
+                            if index in (0, 3):
+                                direction = 1 if index == 0 else -1
+                            index += direction
+                            wire.navigate(b"Right" if direction > 0 else b"Left")
+                            until(lambda: column() == index, "focused next result", 3)
+                            before = len(samples)
+                            start_result(wire)
+                            until(lambda: playing() == "Playing" and len(samples) >= before + 3
+                                  and samples[-1]["frames"] > samples[before]["frames"]
+                                  and samples[-1]["position"] > samples[before]["position"],
+                                  "new video advancing", 12)
+                        last = samples[-1]
+                        shot(f"play-{cycle + 1:02}")
+                        wire.navigate(b"Back")
+                        wire.expect(b"State Home " + wire.sink + b" 0")
+                        until(lambda: playing() == "Stopped" and column() == index, "return to card", 5)
+                        time.sleep(0.6)
+                        verify(APP)
+                        assert column() == index, "lost selection on return"
+                        shot(f"return-{cycle + 1:02}")
+                        runs.append(dict(cycle=cycle + 1, column=index, last=last, idle=remote_sample(owner.pid)))
+                        if args.out:
+                            (args.out / "play-cycles.json").write_text(json.dumps(runs, indent=2) + "\n")
+                        print("PASS playback and return", cycle + 1, "column", index, flush=True)
+                assert not any(t["event"] == "playback-error" for t in timings)
             if args.switch_web:
                 servers = local_sites(cleanup)
                 switches = []
@@ -1011,6 +1069,41 @@ context.objects = [
             shot("return")
             if args.form in ("laptop", "desktop"):
                 assert corner() != bytes(3), "launch switch lost the compositor tile"
+    if args.leave_cycles:
+        # A request directed to the already focused owner must not undo a
+        # subsequent manual workspace change. Probe both sides of the grace
+        # period, timing the deliberate departure from launcher exit.
+        def owner_focused():
+            windows = apps()
+            assert len(windows) == 1 and windows[0]["pid"] == owner.pid, "owner changed on leave"
+            assert windows[0]["app_id"] == APP, "provider changed on leave"
+            return windows[0]["focused"]
+
+        history = []
+        commands = (("direct", (native,)), ("shortcut", (args.build / "streamhub-open", "--youtube")))
+        for i in range(args.leave_cycles):
+            for mode, cmd in (reversed(commands) if i % 2 else commands):
+                for delay in (0, 10, 25, 45, 65, 120):
+                    assert identity(APP), "owner not active before reactivation"
+                    start = time.monotonic_ns()
+                    assert spawn(*cmd).wait(8) == 0
+                    elapsed = (time.monotonic_ns() - start) / 1e6
+                    if delay:
+                        time.sleep(delay / 1000)
+                    call("swaymsg", "-q", "workspace number 2")
+                    initial = owner_focused()
+                    time.sleep(0.225)
+                    stolen = owner_focused()
+                    history.append(dict(mode=mode, delay_ms=delay, launcher_ms=round(elapsed, 3),
+                                        initial=initial, stolen=stolen))
+                    if args.out:
+                        (args.out / "leave.json").write_text(json.dumps(history, indent=2) + "\n")
+                    call("swaymsg", "-q", "workspace number 1")
+                    until(lambda: identity(APP), "same active owner after manual return", 5)
+                    time.sleep(0.05)
+        failed = sum(row["initial"] or row["stolen"] for row in history)
+        assert not failed, f"focus reclaimed after {failed}/{len(history)} manual departures"
+        print("PASS", len(history), "manual departures after direct and shortcut reactivation", flush=True)
     for n in range(args.refocus_cycles):
         call("swaymsg", "workspace number 2")
         until(lambda: apps() and not apps()[0]["focused"], "unfocused owner")
@@ -1087,6 +1180,8 @@ if __name__ == "__main__":
         "--end-check", action="store_true", help="seek to the final seconds and cancel autoplay"
     )
     parser.add_argument("--refocus-cycles", type=int, choices=range(1, 51), metavar="1–50", default=1)
+    parser.add_argument("--leave-cycles", type=int, choices=range(11), metavar="0–10", default=0,
+                        help="check 12 manual departures per cycle after reactivating the focused native owner")
     parser.add_argument("--hub-first", action="store_true")
     parser.add_argument("--hub-only", action="store_true",
                         help="measure the installed StreamHub desktop entry on its own")
@@ -1111,6 +1206,8 @@ if __name__ == "__main__":
         "--clocked-audio", action="store_true", help="play through an isolated timed PipeWire sink"
     )
     parser.add_argument("--height", type=int, choices=(360, 480, 720, 1080), default=720)
+    parser.add_argument("--play-cycles", type=int, default=1, choices=range(1, 21), metavar="1–20",
+                        help="start and stop public videos across the top row using the receiver")
     choice = parser.add_mutually_exclusive_group()
     choice.add_argument("--result-index", type=int, choices=range(8), default=0)
     choice.add_argument(
@@ -1137,6 +1234,10 @@ if __name__ == "__main__":
         parser.error("sample duration must be 5–120 s")
     if args.sustain_seconds and not 15 <= args.sustain_seconds <= 3600:
         parser.error("sustained playback needs 15–3600 seconds")
+    if args.play_cycles > 1 and (not args.play_public or not args.receiver or args.end_check
+                                 or args.switch_web or args.sustain_seconds or args.match_duration
+                                 or args.result_index or args.require_height):
+        parser.error("--play-cycles needs --play-public and --receiver with the default result only")
     if (
         args.clocked_audio
         or args.null_pcm
@@ -1165,6 +1266,8 @@ if __name__ == "__main__":
         parser.error("--previous-receiver requires --tv-shell")
     if args.desktop_entries and (args.play_public or args.hub_first or (args.receiver and not args.tv_shell)):
         parser.error("--desktop-entries is a standalone check")
+    if args.leave_cycles and (args.desktop_entries or args.play_public):
+        parser.error("--leave-cycles needs the native switch checks without playback or desktop entries")
     if args.receiver and not args.receiver.is_file():
         parser.error("expected a trusted receiver file")
     if args.category_revisits and (not args.receiver or args.play_public or args.desktop_entries):
@@ -1182,7 +1285,7 @@ if __name__ == "__main__":
         ):
             parser.error("expected a render-only device in /dev/dri")
         args.render_node = node
-    if args.cycles < 1:
-        parser.error("cycles must be positive")
+    if args.cycles < 1 and not (args.cycles == 0 and args.leave_cycles):
+        parser.error("cycles must be positive, or zero with --leave-cycles to test one identity")
     with tempfile.TemporaryDirectory() as root, ExitStack() as cleanup:
         test(args, Path(root), cleanup)

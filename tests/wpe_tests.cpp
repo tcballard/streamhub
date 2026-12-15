@@ -635,6 +635,32 @@ private slots:
         save(entry);
         run(false, true);
         run(true, true);
+        // The matching shortcut should only need the launcher. There
+        // is deliberately no adjacent player to fall back to here.
+        const auto shortcut = dir.filePath("streamhub-open");
+        QVERIFY(QFile::copy(QCoreApplication::applicationDirPath() + "/streamhub-open", shortcut));
+        auto raise = [&](bool activated) {
+            QProcess child;
+            child.setProcessEnvironment(env);
+            child.setWorkingDirectory(dir.path());
+            child.start(shortcut, {"--provider", site.id});
+            QVERIFY(child.waitForFinished(4000));
+            QCOMPARE(child.exitStatus(), QProcess::NormalExit);
+            QCOMPARE(child.exitCode() == 0, activated);
+            QVERIFY(child.readAllStandardOutput().isEmpty());
+            QVERIFY(!child.readAllStandardError().contains("private-fixture"));
+            g_main_context_iteration(nullptr, false);
+            if (activated) QCOMPARE(tokens, QStringList{"fixture-activation"});
+            else QVERIFY(tokens.isEmpty());
+            tokens.clear();
+            QVERIFY(!stopped);
+        };
+        raise(true);
+        save(QByteArray(entry).replace("true", "false"));
+        raise(false);
+        save(QByteArray(entry).replace(site.url, "https://other.invalid"));
+        raise(false);
+        save(entry);
         for (const auto *endpoint : {"http://localhost:8096", "http://192.168.0.1:80/web",
                                      "http://[::1]:8096/", "https://example.invalid/a?q=one%20two#/web?plain=true"}) {
             own(endpoint);
@@ -876,7 +902,7 @@ private slots:
         load.committed();
         dispatch();
         QCOMPARE(expired, 1);
-        load.retry(); // user retries, transport hangs again
+        load.retry("landing"); // user retries, transport hangs again
         load.started();
         dispatch();
         QCOMPARE(expired, 2);
@@ -888,6 +914,75 @@ private slots:
         load.started(); // subsequent programme navigation is not a cold start
         dispatch();
         QCOMPARE(expired, 2);
+    }
+
+    void initialLoadManualRetryAfterCommit() {
+        auto dispatch = [] {
+            QThread::msleep(8);
+            while (g_main_context_iteration(nullptr, false)) {}
+        };
+        int expired = 0;
+        web::InitialLoad load(2);
+        std::string retry;
+        load.begin([&] {
+            ++expired;
+            retry = load.retryAddress("landing");
+            load.cancel(); // stop_loading can synchronously cancel
+        });
+        load.started();
+        load.committed(); // working landing page
+        load.started();   // ordinary in-site navigation remains unbounded
+        dispatch();
+        QCOMPARE(expired, 0);
+        QVERIFY(load.failed()); // programme page failed
+        QVERIFY(!load.failed()); // no duplicate error document
+        QCOMPARE(load.retryAddress("programme"), "programme");
+        load.started();
+        load.committed(); // local Retry document
+        dispatch();
+        QCOMPARE(expired, 0);
+        load.retry("programme"); // explicit Retry, now the transport stalls
+        QVERIFY(load.retrying());
+        load.started();
+        dispatch();
+        QCOMPARE(expired, 1);
+        QCOMPARE(retry, "programme");
+        load.committed(); // second local Retry document
+        load.retry(retry);
+        load.started();
+        load.committed(); // actual programme page
+        QCOMPARE(load.retryAddress("next"), "next");
+        QVERIFY(!load.retrying());
+        load.started();
+        dispatch();
+        QCOMPARE(expired, 1);
+    }
+
+    void initialLoadRetryRedirectAndCancel() {
+        web::InitialLoad load(2);
+        load.begin([] { QFAIL("unexpected timeout"); });
+        load.started();
+        load.committed();
+        load.retry("programme");
+        load.started();
+        QVERIFY(load.failed());
+        QCOMPARE(load.retryAddress("temporary-redirect"), "programme");
+        load.started();
+        load.committed();
+        load.retry("programme");
+        load.started();
+        load.cancel();
+        QCOMPARE(load.retryAddress("replacement"), "replacement");
+        QVERIFY(!load.retrying());
+        load.started(); // a replacement after cancellation stays unbounded
+        QThread::msleep(8);
+        while (g_main_context_iteration(nullptr, false)) {}
+        QVERIFY(load.failed());
+        load.started();
+        load.committed();
+        load.started(); // Back from the local Retry page is not a Retry click
+        QThread::msleep(8);
+        while (g_main_context_iteration(nullptr, false)) {}
     }
 
     void initialLoadCancellationAndError() {

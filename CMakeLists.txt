@@ -50,6 +50,28 @@ target_compile_options(streamhub_core PUBLIC -Wall -Wextra)
 # desktop Qt builds without the native window API retain the D-Bus fallback.
 find_package(Qt6GuiPrivate QUIET)
 pkg_check_modules(WAYLAND QUIET IMPORTED_TARGET wayland-client)
+# The activation fence only needs the public display interface. A build
+# without the private window headers or idle protocol can still use it.
+if(TARGET PkgConfig::WAYLAND)
+  include(CheckCXXSourceCompiles)
+  include(CMakePushCheckState)
+  cmake_push_check_state(RESET)
+  set(CMAKE_REQUIRED_LIBRARIES Qt6::Gui PkgConfig::WAYLAND)
+  check_cxx_source_compiles([=[
+    #include <QGuiApplication>
+    #include <QtGui/qguiapplication_platform.h>
+    #include <wayland-client.h>
+    int main() {
+      auto *native = qGuiApp->nativeInterface<QNativeInterface::QWaylandApplication>();
+      return wl_display_flush(native->display());
+    }
+  ]=] STREAMHUB_HAS_WAYLAND_DISPLAY)
+  cmake_pop_check_state()
+  if(STREAMHUB_HAS_WAYLAND_DISPLAY)
+    target_link_libraries(streamhub_core PRIVATE PkgConfig::WAYLAND)
+    set_source_files_properties(src/waylandidle.cpp PROPERTIES COMPILE_DEFINITIONS STREAMHUB_WAYLAND_DISPLAY=1)
+  endif()
+endif()
 find_program(WAYLAND_SCANNER wayland-scanner)
 pkg_get_variable(PROTOCOLS wayland-protocols pkgdatadir)
 set(IDLE_XML "${PROTOCOLS}/unstable/idle-inhibit/idle-inhibit-unstable-v1.xml")
@@ -62,7 +84,7 @@ if(TARGET PkgConfig::WAYLAND AND WAYLAND_SCANNER AND EXISTS "${IDLE_XML}")
   target_include_directories(streamhub_idle PUBLIC "${CMAKE_CURRENT_BINARY_DIR}")
   target_link_libraries(streamhub_idle PUBLIC PkgConfig::WAYLAND)
 endif()
-if(TARGET streamhub_idle AND TARGET Qt6::GuiPrivate AND Qt6Gui_VERSION VERSION_GREATER_EQUAL "6.10")
+if(TARGET streamhub_idle AND STREAMHUB_HAS_WAYLAND_DISPLAY AND TARGET Qt6::GuiPrivate AND Qt6Gui_VERSION VERSION_GREATER_EQUAL "6.10")
   target_link_libraries(streamhub_core PRIVATE Qt6::GuiPrivate streamhub_idle)
   target_compile_definitions(streamhub_core PRIVATE STREAMHUB_WAYLAND_IDLE=1)
   set(XDG_SHELL_XML "${PROTOCOLS}/stable/xdg-shell/xdg-shell.xml")
@@ -92,6 +114,8 @@ target_compile_options(streamhub-siri-remote PRIVATE -Wall -Wextra)
 
 if(TARGET PkgConfig::WPEWEBKIT)
   pkg_check_modules(WPE_JSON REQUIRED IMPORTED_TARGET json-c)
+  target_link_libraries(streamhub-open PRIVATE PkgConfig::WPE_JSON)
+  target_compile_definitions(streamhub-open PRIVATE STREAMHUB_CUSTOM_ACTIVATION=1)
   add_executable(streamhub-wpe wpe/streamhub_wpe.cpp)
   target_link_libraries(streamhub-wpe PRIVATE PkgConfig::WPEWEBKIT PkgConfig::WPE_JSON)
   target_compile_options(streamhub-wpe PRIVATE -Wall -Wextra)
@@ -197,3 +221,27 @@ if(TARGET streamhub-wpe)
 endif()
 add_test(NAME wpe_tests COMMAND wpe_tests)
 set_tests_properties(wpe_tests PROPERTIES TIMEOUT 45)
+
+# Link the cache directly into each GUI target so its registration is kept.
+# All of them use the same resources.qrc. Players still run as a single owner.
+option(STREAMHUB_PRECOMPILE_QML "Embed Qt Quick bytecode for first launch" ON)
+if(STREAMHUB_PRECOMPILE_QML AND TARGET Qt6::qmlcachegen AND TARGET Qt6::rcc)
+  # Track the resource manifest, including aliased and nested QML files.
+  set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS src/resources.qrc)
+  get_target_property(ui_rcc Qt6::rcc LOCATION)
+  execute_process(COMMAND "${ui_rcc}" --list src/resources.qrc
+    WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+    OUTPUT_VARIABLE ui_list OUTPUT_STRIP_TRAILING_WHITESPACE COMMAND_ERROR_IS_FATAL ANY)
+  string(REPLACE "\n" ";" ui_files "${ui_list}")
+  set(ui_cache "${CMAKE_CURRENT_BINARY_DIR}/streamhub_ui.cpp")
+  add_custom_command(OUTPUT "${ui_cache}"
+    COMMAND bash bin/compile-qml "${ui_cache}" "$<TARGET_FILE:Qt6::rcc>" "$<TARGET_FILE:Qt6::qmlcachegen>"
+    WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+    DEPENDS bin/compile-qml src/resources.qrc ${ui_files} Qt6::rcc Qt6::qmlcachegen VERBATIM)
+  add_library(streamhub_ui OBJECT "${ui_cache}")
+  set_target_properties(streamhub_ui PROPERTIES AUTOMOC OFF)
+  target_link_libraries(streamhub_ui PRIVATE Qt6::Qml)
+  foreach(app streamhub streamhub-youtube streamhub_tests tv_ui wpe_tests)
+    target_link_libraries(${app} PRIVATE streamhub_ui)
+  endforeach()
+endif()

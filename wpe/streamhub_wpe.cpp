@@ -63,10 +63,17 @@ struct AppState {
     std::string retryUrl;
     bool alternate = false;
 
-    void showRetry(const char *address) {
-        retryUrl = address ? address : "";
+    // The previous Retry link can remain focused until the replacement
+    // commits. A second Select must not navigate away from that request.
+    bool handlingRetry() const { return !retryUrl.empty() || initial.retrying(); }
+
+    void showRetry(const char *address, bool stopLoading = false) {
+        // Copy the explicit Retry target before stop_loading can deliver a
+        // synchronous cancellation. Keep that address private to the launcher.
+        retryUrl = initial.retryAddress(address);
+        if (stopLoading) webkit_web_view_stop_loading(webView);
         alternate = true;
-        webkit_web_view_load_alternate_html(webView, kLoadFailed, address, nullptr);
+        webkit_web_view_load_alternate_html(webView, kLoadFailed, retryUrl.c_str(), nullptr);
     }
 
     void retry() {
@@ -75,7 +82,7 @@ struct AppState {
         if (retryUrl.empty()) return;
         const auto address = std::exchange(retryUrl, {});
         alternate = false;
-        initial.retry();
+        initial.retry(address);
         webkit_web_view_load_uri(webView, address.c_str());
     }
 };
@@ -153,7 +160,7 @@ gboolean onViewEvent(WPEView *view, WPEEvent *event, gpointer userData) {
         if (!back) return TRUE;
         key = WPE_KEY_Back;
     } else return FALSE;
-    if (!st->retryUrl.empty() && (key == WPE_KEY_Return || key == WPE_KEY_KP_Enter || key == WPE_KEY_space)) {
+    if (st->handlingRetry() && (key == WPE_KEY_Return || key == WPE_KEY_KP_Enter || key == WPE_KEY_space)) {
         st->retry();
         return TRUE;
     }
@@ -180,8 +187,8 @@ gboolean onViewEvent(WPEView *view, WPEEvent *event, gpointer userData) {
         if (webkit_web_view_can_go_forward(st->webView)) webkit_web_view_go_forward(st->webView);
         break;
     case web::Action::Reload:
-        if (st->retryUrl.empty()) webkit_web_view_reload(st->webView);
-        else st->retry();
+        if (st->handlingRetry()) st->retry();
+        else webkit_web_view_reload(st->webView);
         break;
     }
     return TRUE;
@@ -364,6 +371,11 @@ int main(int argc, char **argv) {
 
     web::useLocalCodecs();
     const bool diagnostic = mediaCheck || siteCheck;
+    // With Mesa explicitly forced to software, WPE's GL video sink can
+    // lose the paused frame when a page moves the player between views.
+    // Keep the normal sink on hardware and honour any explicit WPE choice.
+    if (!g_strcmp0(g_getenv("LIBGL_ALWAYS_SOFTWARE"), "1"))
+        g_setenv("WEBKIT_GST_DISABLE_GL_SINK", "1", FALSE);
     // On the j42d, Skia composition advances the media clock while the
     // GX6450 rejects the draw. The alternative compositor shows the full
     // test pattern with the same GPU driver. Respect an explicit override.
@@ -656,7 +668,7 @@ int main(int argc, char **argv) {
         g_signal_connect(webView, "decide-policy", G_CALLBACK(+[](WebKitWebView *, WebKitPolicyDecision *decision,
                 WebKitPolicyDecisionType type, gpointer data) -> gboolean {
             auto *st = static_cast<AppState *>(data);
-            if (type != WEBKIT_POLICY_DECISION_TYPE_NAVIGATION_ACTION || st->retryUrl.empty()) return FALSE;
+            if (type != WEBKIT_POLICY_DECISION_TYPE_NAVIGATION_ACTION) return FALSE;
             auto *action = webkit_navigation_policy_decision_get_navigation_action(WEBKIT_NAVIGATION_POLICY_DECISION(decision));
             auto *request = webkit_navigation_action_get_request(action);
             if (g_strcmp0(webkit_uri_request_get_uri(request), "about:blank#streamhub-retry")) return FALSE;
@@ -675,10 +687,8 @@ int main(int argc, char **argv) {
             }
         }), &state);
         state.initial.begin([&] {
-            webkit_web_view_stop_loading(webView);
-            // Retry the original address, never a temporary redirect or a
-            // signed intermediate URL. Nothing is inserted into the HTML.
-            state.showRetry(url.c_str());
+            // Fall back to the launch address only on the initial deadline.
+            state.showRetry(url.c_str(), true);
         });
         webkit_web_view_load_uri(webView, url.c_str());
     }

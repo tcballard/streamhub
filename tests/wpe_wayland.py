@@ -9,9 +9,13 @@ import base64
 from contextlib import ExitStack
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
+import os
 from pathlib import Path
+import re
+import select
 import shutil
 import socket
+import statistics
 import struct
 import subprocess as sp
 import tempfile
@@ -144,7 +148,7 @@ class Recovery:
         handler.end_headers()
         handler.wfile.write(b"""<!doctype html><title>Local playback</title>
 <style>body{background:#172234;color:white;font:22px sans-serif;padding:5vw}
-button{font:inherit;padding:.5em 1em;background:white;color:#172234}video{display:block;margin:1em 0}</style>
+button{font:inherit;padding:.5em 1em;background:white;color:#172234}video{position:fixed;inset:0;margin:auto}</style>
 <button autofocus>Play</button><video muted loop playsinline width="256" height="144"></video>
 <div id="second-view"></div>
 <img src="/asset" alt="">
@@ -222,6 +226,48 @@ requestAnimationFrame(() => {
 </script>""")
 
 
+class ProgrammeRetry:
+    """Fail a selected programme, stall the first Retry, then serve it."""
+    def __init__(self):
+        self.stage = "fail"
+        self.requests = []
+        self.stalled = threading.Event()
+        self.cancelled = threading.Event()
+        self.delay = None
+
+    def respond(self, handler):
+        stage = self.stage
+        self.requests.append(stage)
+        if stage == "fail":
+            # End the connection before sending any headers. Keep failing
+            # automatic HTTP retries until the real Retry page is visible.
+            handler.close_connection = True
+            return
+        if stage == "stall":
+            # The old Retry document can stay visible behind a provisional
+            # navigation. Require cancellation of the actual stalled request.
+            started = time.monotonic()
+            self.stalled.set()
+            handler.connection.settimeout(32)
+            try:
+                if handler.connection.recv(1):
+                    return
+            except TimeoutError:
+                return
+            except ConnectionResetError:
+                pass
+            self.delay = time.monotonic() - started
+            self.cancelled.set()
+            return
+        handler.send_response(200)
+        handler.send_header("Content-Type", "text/html; charset=utf-8")
+        handler.send_header("Cache-Control", "no-store")
+        handler.end_headers()
+        handler.wfile.write(b"""<!doctype html><title>Programme</title>
+<style>body{background:#46304c;color:white;font:22px sans-serif;padding:5vw}</style>
+<h1>Programme ready</h1>""")
+
+
 class Fixture(BaseHTTPRequestHandler):
     def log_message(self, *unused):
         pass
@@ -229,7 +275,10 @@ class Fixture(BaseHTTPRequestHandler):
     def do_GET(self):
         if self.server.recovery:
             return self.server.recovery.respond(self)
-        if self.path in ("/card-ready", "/episode-loaded", "/card-restored", "/card-next", "/card-return"):
+        if self.path == "/next" and self.server.programme:
+            return self.server.programme.respond(self)
+        if self.path in ("/card-ready", "/episode-loaded", "/card-restored", "/card-next", "/card-return",
+                         "/card-clipped", "/card-unexpected"):
             card_events.append(self.path)
             self.send_response(204)
             self.send_header("Cache-Control", "no-store")
@@ -246,25 +295,40 @@ class Fixture(BaseHTTPRequestHandler):
             # Recreate the results on Back, in a different order. Restoring
             # the offset or the numerical index alone selects the wrong card.
             self.wfile.write(b"""<!doctype html><title>Search</title>
-<style>body{display:flex;gap:32px;padding:80px;background:#172234}
-a{padding:36px;font:28px sans-serif;background:#29394f;color:white}a:focus-visible{outline:5px solid cyan}</style>
+<style>body{padding:80px;background:#172234}
+section{display:flex;gap:32px;width:420px;overflow-x:auto;scrollbar-width:none;padding:16px}
+a{flex:none;padding:36px;font:28px sans-serif;background:#29394f;color:white}a:focus-visible{outline:5px solid cyan}</style>
 <body><script>
 onpagehide = () => document.body.replaceChildren();
 onpageshow = e => {
   const returning = e.persisted || RETURNING;
   if (returning) fetch('/card-return');
   setTimeout(() => {
+    const rail = document.createElement('section');
+    document.body.append(rail);
     for (const name of returning ? ['first','added','selected','next'] : ['selected','next']) {
       const a = document.createElement('a');
       a.href = '/iplayer/episodes/' + name;
       a.textContent = name;
-      a.onfocus = () => requestAnimationFrame(() => {
+      a.onfocus = () => requestAnimationFrame(() => requestAnimationFrame(() => {
         if (document.activeElement !== a) return;
         if (!returning) fetch('/card-ready');
-        else if (a.matches(':focus-visible')) fetch(name === 'selected' ? '/card-restored' : '/card-next');
-      });
-      document.body.append(a);
+        else if (a.matches(':focus-visible')) {
+          const rect = a.getBoundingClientRect();
+          const bounds = rail.getBoundingClientRect();
+          if (rect.bottom + 5 > innerHeight || rect.top < 5 ||
+              rect.left - 5 < bounds.left || rect.right + 5 > bounds.right) fetch('/card-clipped');
+          else fetch(name === 'selected' ? '/card-restored' : name === 'next' ? '/card-next' : '/card-unexpected');
+        }
+      }));
+      rail.append(a);
       if (!returning && name === 'selected') a.focus();
+    }
+    // The box fits, but its ring extends below the viewport and beyond
+    // the scrolling rail after the order changes.
+    if (returning) {
+      document.body.style.paddingTop = (innerHeight - rail.lastChild.offsetHeight - 24) + 'px';
+      document.body.style.paddingBottom = '50vh';
     }
   }, returning ? 180 : 0);
 };
@@ -371,7 +435,8 @@ def remote_toggle(root, display, run, *, hold):
     wtype allocates arbitrary physical codes for the requested keysyms. Play
     and Toggle share XF86AudioPlay, so this case needs the standard keymap.
     """
-    assert display.parent == root/"RUNTIME_DIR" and display.is_socket()
+    assert (display.parent in (root/"RUNTIME_DIR", root) and display.is_socket()
+            and root.resolve().is_relative_to(Path(tempfile.gettempdir()).resolve()) and not display.is_symlink())
     keymap = run("xkbcli", "compile-keymap", "--output-format", "1", "--layout", "us") + b"\0"
 
     def words(*values):
@@ -464,6 +529,7 @@ def local_sites(cleanup):
         addr = "::1" if family == socket.AF_INET6 else "127.0.0.1"
         server = cleanup.enter_context(cls((addr, 8096), Fixture))
         server.recovery = None
+        server.programme = None
         servers.append(server)
         threading.Thread(target=server.serve_forever, daemon=True).start()
         cleanup.callback(server.shutdown)
@@ -476,14 +542,38 @@ def media_fixture(root, cleanup, run, servers, *, audio=False):
     sound = ["-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo", "-c:a", "aac"] if audio else ["-an"]
     movie = root/("with-audio.mp4" if audio else "clip.mp4")
     if not movie.exists():
+        # Alternate every two frames. A static poster or an advancing media
+        # clock behind a black surface must not count as presented video.
+        pattern = "color=c=blue:s=128x72:r=4,drawbox=c=red:t=fill:enable='lt(mod(t,1),0.5)'"
         run("ffmpeg", "-v", "error", "-nostdin", "-filter_threads", "1", "-f", "lavfi",
-            "-i", "color=c=blue:s=128x72:r=4", *sound, "-t", "5", "-c:v", "libx264",
+            "-i", pattern, *sound, "-t", "5", "-c:v", "libx264",
             "-threads", "1", "-preset", "ultrafast", "-pix_fmt", "yuv420p", "-movflags", "+faststart", movie.name)
     flow = Recovery(movie.read_bytes())
     cleanup.callback(flow.done.set)
     for server in servers:
         server.recovery = flow
     return flow
+
+
+def video_colour(ppm):
+    # The fixture centres the video even after detaching and reattaching
+    # it. Sample a patch well inside the frame, allowing for YUV conversion.
+    magic, size, depth, rgb = ppm.split(b"\n", 3)
+    width, height = map(int, size.split())
+    assert magic == b"P6" and depth == b"255" and len(rgb) == width * height * 3
+    assert width >= 32 and height >= 24
+    colour = None
+    for y in range(height // 2 - 12, height // 2 + 12, 4):
+        for x in range(width // 2 - 16, width // 2 + 16, 4):
+            offset = (y * width + x) * 3
+            r, g, b = rgb[offset:offset + 3]
+            if g > 60 or max(r, b) < 190 or min(r, b) > 60:
+                return None
+            current = "red" if r > b else "blue"
+            if colour and colour != current:
+                return None
+            colour = current
+    return colour
 
 
 def prepare_entries(binary, root, env):
@@ -548,6 +638,9 @@ def main(args, root, cleanup):
            "LIBGL_ALWAYS_SOFTWARE": "1", "LP_NUM_THREADS": "2", "NO_AT_BRIDGE": "1",
            "WLR_BACKENDS": "headless", "WLR_HEADLESS_OUTPUTS": "1", "WLR_RENDERER": "pixman",
            "WLR_LIBINPUT_NO_DEVICES": "1", "STREAMHUB_FORM_FACTOR": args.form}
+    if args.render_node:
+        env.pop("LIBGL_ALWAYS_SOFTWARE")
+        env.update(WLR_RENDERER="gles2", WLR_RENDER_DRM_DEVICE=str(args.render_node))
     for key in ("RUNTIME_DIR", "CONFIG_HOME", "DATA_HOME", "CACHE_HOME", "STATE_HOME"):
         path = root/key
         path.mkdir(mode=0o700)
@@ -686,6 +779,34 @@ def main(args, root, cleanup):
         if flow.error:
             time.sleep(.35)  # allow both video error and play rejection to arrive
             raise RuntimeError(f"Local playback failed: {flow.error} {flow.details}")
+        if args.render_node:
+            from host_metrics import descendant_sample, render_stats
+            clients = 0
+            for child, _ in descendant_sample(app.pid):
+                try:
+                    clients += len(render_stats(child, args.render_node))
+                except (OSError, RuntimeError):
+                    continue
+            assert clients, "no browser process opened the requested render node"
+            print("Browser render node", args.render_node, "client count", clients, flush=True)
+
+    def moving_video(stage, *, capture=False):
+        colours = set()
+        deadline = time.monotonic() + 4
+        while time.monotonic() < deadline:
+            frame = run("grim", "-t", "ppm", "-")
+            colour = video_colour(frame)
+            if colour and colour not in colours:
+                colours.add(colour)
+                if capture and args.out:
+                    # Save the exact sample that passed, not a later frame.
+                    args.out.mkdir(parents=True, exist_ok=True, mode=0o700)
+                    (args.out / f"wpe-{args.form}-{colour}.ppm").write_bytes(frame)
+                if len(colours) == 2:
+                    print(f"PASS presented red and blue frames after {stage}", flush=True)
+                    return
+            time.sleep(.15)
+        raise RuntimeError(f"Missing video frames after {stage}: saw {sorted(colours)}")
 
     def check_media_keys(flow):
         def transitions():
@@ -716,6 +837,7 @@ def main(args, root, cleanup):
         try:
             until(lambda: transitions() and "running" in flow.events, "initial playing event")
             controls(1, mask=33)
+            moving_video("Play", capture=True)
             for toggle in ([False, True] if args.form == "tv" else [False]):
                 pause, play = ("XF86AudioPause", "XF86AudioPlay") if args.form == "tv" else ("Return", "Return")
                 if toggle:
@@ -725,6 +847,8 @@ def main(args, root, cleanup):
                 if args.form == "tv" and not toggle:
                     action(pause, None)  # explicit Pause is idempotent
                 if args.media_probe and toggle:
+                    if args.out:
+                        run("grim", str(args.out/f"wpe-{args.form}-before-detach.png"))
                     key("d")
                     until(lambda: "detached" in flow.events, "paused video removal")
                     controls(0, mask=33)
@@ -732,25 +856,91 @@ def main(args, root, cleanup):
                     until(lambda: "reattached" in flow.events, "paused video in second view")
                     controls(33, mask=33)
                     assert transitions() == expected and not flow.error, "view change altered playback"
+                    if args.out:
+                        run("grim", str(args.out/f"wpe-{args.form}-reattached.png"))
                     print("PASS paused player removed and reattached, remote state 33 -> 0 -> 33", flush=True)
-                time.sleep(1.4)
+                held = until(lambda: video_colour(run("grim", "-t", "ppm", "-")), "paused frame", 3)
+                for _ in range(4):
+                    time.sleep(.35)
+                    assert video_colour(run("grim", "-t", "ppm", "-")) == held, "paused video changed or vanished"
                 assert len(flow.played) == frozen, "media time advanced after pause"
                 action(play, "started")
                 if args.form == "tv" and not toggle:
                     action(play, None)  # explicit Play is idempotent
                 until(lambda: len(flow.played) > frozen, "advancing media clock after " + play)
+                moving_video(play + " resume")
                 assert transitions() == expected and not flow.error
-                print(f"PASS pause={pause} resume={play} with observed clock stop/start", flush=True)
+                print(f"PASS pause={pause} resume={play} with observed clock and frame stop/start", flush=True)
             if args.form == "tv":
                 assert flow.events.count("trusted-click") == 1, "media keys activated the focused button"
+        except (RuntimeError, AssertionError):
+            if args.out:
+                args.out.mkdir(parents=True, exist_ok=True, mode=0o700)
+                run("grim", str(args.out/f"wpe-{args.form}-media-failure.png"))
+            raise
         finally:
             observed = [e for e in flow.events if e not in ("running", "play-ready")]
             print("browser-events=" + ",".join(observed[:48]), flush=True)
         return flow.played[-1]
 
+    def retry_visible():
+        if not focused(APP_ID):
+            return False
+        # Check the actual dark error page and white button, not a title.
+        magic, _, depth, rgb = run("grim", "-t", "ppm", "-").split(b"\n", 3)
+        assert magic == b"P6" and depth == b"255"
+        return all(abs(a-b) <= 3 for a,b in zip(rgb[:3], (23,25,29))) and rgb.count(b"\xf5\xf5\xf5") > 300
+
+    def close_browser(app, *, history=False):
+        from host_metrics import descendant_sample, survivors_of
+        # Sample before closing; exited parents no longer own their workers.
+        tree = descendant_sample(app.pid)
+        assert len(tree) > 1, "could not sample the browser and its workers"
+        if history:  # Menu would navigate through the previous documents
+            run("wtype", "-s", "240", "-M", "ctrl", "-k", "q", "-m", "ctrl")
+        else:
+            key("Menu")
+        assert app.wait(5) == 0
+        until(lambda: not windows() and not survivors_of(tree), "browser window and worker cleanup", 10)
+        print(f"PASS browser exit, all {len(tree)} sampled processes gone", flush=True)
+
     # Keep the seat's keyboard capability stable across all key events.
     spawn("wtype", "-s", "120000" if args.recovery else "60000")
     time.sleep(.25)
+    if args.retry_after_commit:
+        flow = ProgrammeRetry()
+        for server in servers:
+            server.programme = flow
+        app = launch()
+        wait_page("home", 1)
+        until(lambda: focused(APP_ID) and painted((23, 34, 52)), "committed landing page")
+        controls(0)
+        key("Return")
+        until(lambda: flow.requests and retry_visible(), "failed programme Retry")
+        if args.out:
+            args.out.mkdir(parents=True, exist_ok=True, mode=0o700)
+            run("grim", str(args.out/f"wpe-failed-programme-{args.form}.png"))
+        flow.stage = "stall"
+        key("Return")
+        assert flow.stalled.wait(5), "manual Retry did not request the programme"
+        time.sleep(.3)
+        key("Return")
+        assert not flow.cancelled.wait(.5), "repeated Select abandoned the pending request"
+        assert flow.cancelled.wait(28), "stalled programme Retry was never cancelled"
+        assert 18 < flow.delay < 28, f"unexpected Retry deadline {flow.delay:.1f}s"
+        until(retry_visible, "Retry after the programme deadline")
+        flow.stage = "ready"
+        key("Return")
+        until(lambda: "ready" in flow.requests or len(seen) > 1, "second manual Retry")
+        assert flow.requests.count("stall") == 1, "repeated Select opened an extra request"
+        assert flow.requests[-2:] == ["stall", "ready"] and seen == ["/seen-home"], "Retry lost the programme"
+        until(lambda: painted((70, 48, 76)), "recovered programme painted")
+        assert focused(APP_ID)["pid"] == app.pid
+        if args.out:
+            run("grim", str(args.out/f"wpe-recovered-programme-{args.form}.png"))
+        close_browser(app, history=True)
+        print(f"PASS post-commit Retry deadline {flow.delay:.1f}s, selected programme restored", flush=True)
+        return
     if args.hub_entry:
         from host_metrics import descendant_sample, survivors_of
         disable = prepare_entries(args.binary, root, env)
@@ -946,6 +1136,32 @@ def main(args, root, cleanup):
         until(lambda: not focused(CUSTOM_APP), "custom defocus")
         assert desktop(CUSTOM_APP) == owner, "lost the existing custom session"
         paint("custom-raised", (70, 48, 76))
+        times = []
+        for _ in range(args.custom_reopens):
+            run("swaymsg", "-q", "workspace number 2")
+            until(lambda: not focused(CUSTOM_APP), "custom defocus")
+            assert not painted((70, 48, 76))
+            start = time.monotonic_ns()
+            child = spawn(args.binary.with_name("streamhub-open"), "--provider", CUSTOM_ID)
+            fd = os.pidfd_open(child.pid)
+            try:
+                assert select.select([fd], [], [], 6)[0], "custom launcher did not exit"
+                finished = (time.monotonic_ns() - start) / 1e6
+            finally:
+                os.close(fd)
+            assert child.wait(1) == 0
+            while not (current := focused(CUSTOM_APP)):
+                assert time.monotonic_ns() - start < 4_000_000_000, "missing custom focus"
+                time.sleep(.002)
+            assert current["pid"] == owner
+            while not painted((70, 48, 76)):
+                assert time.monotonic_ns() - start < 4_000_000_000, "missing episode"
+            times.append(dict(exit_ms=round(finished, 2), captured_ms=round((time.monotonic_ns() - start)/1e6, 2)))
+        if times:
+            if args.out:
+                (args.out/"custom-reopens.json").write_text(json.dumps(times, indent=2) + "\n")
+            print("PASS custom shortcut", len(times), "reopens, medians",
+                  {k: round(statistics.median(row[k] for row in times), 2) for k in times[0]}, flush=True)
         assert seen == ["/seen-library", "/seen-episode"]
         if native:
             with receiver_session(args.receiver, root, env, owner) as wire:
@@ -1016,8 +1232,7 @@ def main(args, root, cleanup):
         await_media(flow)
         print("PASS trusted Play click and advancing local video", flow.details, flush=True)
         check_media_keys(flow)
-        key("Menu")
-        assert app.wait(5) == 0
+        close_browser(app)
         return
     start = time.monotonic()
     app = launch()
@@ -1085,11 +1300,17 @@ def main(args, root, cleanup):
         until(lambda: "/episode-loaded" in card_events, "episode")
         key("Escape")
         until(lambda: "/card-return" in card_events, "return to search")
-        until(lambda: "/card-restored" in card_events, "visible focus on same programme", 5)
+        until(lambda: any(event in card_events for event in ("/card-restored", "/card-clipped", "/card-unexpected")),
+              "visible focus on same programme", 5)
         if args.out:
             run("grim", str(args.out/"wpe-history-tv.png"))
+        assert "/card-clipped" not in card_events, "programme focus ring clipped on Back"
+        assert "/card-restored" in card_events, "Back focused the wrong programme"
         key("Right")
-        until(lambda: "/card-next" in card_events, "right from restored programme")
+        until(lambda: any(event in card_events for event in ("/card-next", "/card-clipped", "/card-unexpected")),
+              "right from restored programme")
+        assert "/card-clipped" not in card_events, "next programme focus ring clipped at rail edge"
+        assert "/card-next" in card_events, "Right focused the wrong programme"
         assert card_events == ["/card-ready", "/episode-loaded", "/card-return", "/card-restored", "/card-next"]
         key("Menu")
         assert cards.wait(5) == 0
@@ -1100,14 +1321,6 @@ def main(args, root, cleanup):
     if not args.recovery:
         return
     flow = media_fixture(root, cleanup, run, servers)
-
-    def retry_visible():
-        if not focused(APP_ID):
-            return False
-        # Check the actual dark error page and white button, not a title.
-        magic, _, depth, rgb = run("grim", "-t", "ppm", "-").split(b"\n", 3)
-        assert magic == b"P6" and depth == b"255"
-        return all(abs(a-b) <= 3 for a,b in zip(rgb[:3], (23,25,29))) and rgb.count(b"\xf5\xf5\xf5") > 300
 
     app = launch()
     assert flow.connected.wait(15), "no main-frame request"
@@ -1139,11 +1352,10 @@ def main(args, root, cleanup):
     if flow.error:
         raise RuntimeError(f"Local playback interrupted: {flow.error} {flow.details}")
     assert flow.loads == 1 and focused(APP_ID)["pid"] == app.pid, "playing page replaced"
+    moving_video("recovery deadline")
     ticks = [t for t in flow.played if t >= resumed]
     assert max(b-a for a, b in zip(ticks, ticks[1:])) < 3.5, "media clock stalled"
-    key("Menu")
-    assert app.wait(5) == 0
-    until(lambda: not windows(), "recovery exit")
+    close_browser(app)
     print(f"PASS Retry at {delay:.1f}s, disconnected replacement refused, "
           f"uninterrupted loopback playback {flow.played[-1]-resumed:.1f}s, exit")
 
@@ -1168,15 +1380,27 @@ if __name__ == "__main__":
                           help="with --hub-entry, check lazy Qt WebEngine and allow public feeds")
     mode.add_argument("--custom-entry", action="store_true",
                       help="generate and exercise custom and Jellyfin desktop entries on loopback only")
+    parser.add_argument("--custom-reopens", type=int, choices=range(51), default=0, metavar="0–50",
+                        help="also measure repeated custom shortcut returns to the same episode")
     mode.add_argument("--audio-focus", action="store_true", help="check TV audio focus with a mock MPRIS peer")
     mode.add_argument("--media-probe", action="store_true", help="only check the generated local video and codec support")
     mode.add_argument("--recovery", action="store_true",
                       help="also exercise the 20-second launch deadline and sustained playback using ffmpeg")
+    mode.add_argument("--retry-after-commit", action="store_true",
+                      help="check the 20-second manual Retry deadline after a successful local landing")
+    parser.add_argument("--render-node", type=lambda p: Path(p).resolve(),
+                        help="use a render-only DRM node on the isolated compositor")
     args = parser.parse_args()
+    if args.render_node and (args.render_node.parent != Path("/dev/dri")
+                             or not re.fullmatch("renderD[0-9]+", args.render_node.name)
+                             or not args.render_node.is_char_device()):
+        parser.error("expected a render-only DRM device")
     if (args.hub_activation or args.hub_embedded) and not args.hub_entry:
         parser.error("Hub activation and embedded checks require --hub-entry")
     if args.hub_entry and (args.form != "tv" or args.receiver):
         parser.error("--hub-entry uses the TV form with local input")
+    if args.custom_reopens and not args.custom_entry:
+        parser.error("--custom-reopens needs --custom-entry")
     if args.audio_focus and args.form != "tv":
         parser.error("--audio-focus requires --form tv")
     args.binary = args.binary.resolve(strict=True)

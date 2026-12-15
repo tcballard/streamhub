@@ -1,5 +1,7 @@
 # StreamHub provider performance · 14 December 2026
 
+The [15 December follow-up](xps-validation.md) covers rapid refocusing, leaving a window immediately after launch, custom shortcuts and half-hour playback. The results below describe the earlier build.
+
 The XPS now raises an existing YouTube window without loading another Qt and mpv process. The median launch command took **12.09 ms**, down from **246.57 ms**. The staged TV receiver identified the foreground app in **0.40 ms**, down from **17.62 ms**. Those gains apply to individual operations. Starting a closed app, switching through the desktop registry and playing a video each have different costs.
 
 The Apple TV HD was offline. All times below come from the XPS. [Build, install, test and roll back](provider-apps.md) · [Earlier measurements and compatibility](provider-validation.md)

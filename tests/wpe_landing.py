@@ -19,7 +19,7 @@ from pathlib import Path
 
 from host_metrics import descendant_sample as sample, survivors_of
 from web_remote import NATIVE_PROGRAMS
-from wpe_wayland import stop, until
+from wpe_wayland import remote_toggle, stop, until
 
 SIZES = {
     "phone": "375x667",
@@ -222,6 +222,7 @@ def run(args, root, stack, out, identity, title):
         # Use a human-verified step for a changing public site. Never replay a
         # recorded sequence of Select presses on a different day's page.
         print("Inspect 03-settled.png before navigating. Type done to return through history.", flush=True)
+        print(json.dumps(control_state()), flush=True)
         allowed = {
             "Up",
             "Down",
@@ -248,7 +249,18 @@ def run(args, root, stack, out, identity, title):
                 raise RuntimeError("private app focus lost")
             if command in allowed:
                 key(command)
-            elif command == "search" and args.receiver and control_state()["search"]:
+            elif (command == "Play" and args.receiver and args.receiver.name in NATIVE_PROGRAMS
+                  and control_state()["flags"] & 1):
+                from web_remote import receiver_session
+
+                with receiver_session(args.receiver, root, env, app.pid) as wire:
+                    flags = int(wire.expect(rb"State Browser None ([0-9]+)")[1])
+                    assert flags & 1, "remote playback unavailable"
+                    wire.send(b"Play")
+                    assert wire.key() == 164 and focused(), "unexpected toggle or focus loss"
+                    remote_toggle(root, display, call, hold=False)
+                time.sleep(.6)
+            elif command == "search" and args.site == "iplayer" and args.receiver and control_state()["search"]:
                 from web_remote import insert_search
 
                 insert_search(args.receiver, root, env, app.pid, "Planet Earth")
@@ -312,7 +324,7 @@ def main():
     parser.add_argument(
         "--receiver",
         type=lambda p: Path(p).resolve(),
-        help="trusted TV harness for supervised iPlayer navigation and search",
+        help="trusted TV harness for supervised navigation, Play and iPlayer search",
     )
     args = parser.parse_args()
     if not 7 <= args.settle_seconds <= 60:
@@ -320,9 +332,10 @@ def main():
     if args.walk and args.http:
         parser.error("--walk requires a visible web window")
     if args.receiver and (
-        not args.walk or args.form != "tv" or args.site != "iplayer" or not args.receiver.is_file()
+        not args.walk or args.form != "tv" or not args.receiver.is_file()
+        or (args.site != "iplayer" and args.receiver.name not in NATIVE_PROGRAMS)
     ):
-        parser.error("--receiver needs a trusted receiver file and --walk with iplayer in TV mode")
+        parser.error("--receiver needs --walk in TV mode and a trusted native test helper (legacy iPlayer only)")
     args.size = SIZES[args.form]
     if args.render_node:
         n = args.render_node

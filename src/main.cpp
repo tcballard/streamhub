@@ -1,4 +1,5 @@
 #include "deviceprofile.h"
+#include "playbackmemory.h"
 #include "providercli.h"
 // StreamHub and the direct native YouTube entry share one playback owner.
 
@@ -14,7 +15,6 @@
 #include <QNetworkDiskCache>
 #include <QPainter>
 #include <QPixmap>
-#include <QProcess>
 #include <QQmlApplicationEngine>
 #include <QQmlContext>
 #include <QQmlError>
@@ -150,6 +150,8 @@ int main(int argc, char *argv[]) {
             return 0;
         }
     }
+
+    device::configurePlaybackMemory();
 
     // Embedded libmpv uses OpenGL FBO rendering inside Qt Quick.
     // Skip forcing OpenGL during offscreen screenshot capture so Qt's software
@@ -309,37 +311,12 @@ int main(int argc, char *argv[]) {
     }
     if (mediaControl && playbackWindow) {
         auto *window = playbackWindow;
-        // A workspace change and the next D-Bus launch can arrive out of
-        // order. Qt may still report an active window until the Wayland
-        // leave event arrives. Treat the grace period as a deadline to
-        // observe that event, not a fixed delay before raising the window.
-        auto *refocus = new QTimer(window);
-        refocus->setSingleShot(true);
-        QObject::connect(window, &QWindow::activeChanged, refocus, [window, refocus] {
-            if (!refocus->isActive()) return;
-            if (window->isActive()) refocus->stop();
-            else refocus->start(0);
-        });
-        QObject::connect(refocus, &QTimer::timeout, window, [window] {
-            if (window->isActive() || !window->isVisible()) return;
-            const auto pid = QString::number(QCoreApplication::applicationPid());
-            if (qEnvironmentVariableIsSet("SWAYSOCK"))
-                QProcess::startDetached("swaymsg", {"-q", "[pid=" + pid + "]", "focus"});
-            else if (qEnvironmentVariableIsSet("HYPRLAND_INSTANCE_SIGNATURE"))
-                QProcess::startDetached("hyprctl", {"dispatch", "focuswindow", "pid:" + pid});
-            else if (!QStandardPaths::findExecutable("wlrctl").isEmpty())
-                QProcess::startDetached("wlrctl", {"toplevel", "focus",
-                    "app_id:" + QGuiApplication::desktopFileName()});
-        });
-        QObject::connect(mediaControl, &MediaControl::activateRequested, &backend, [window, &backend, refocus](bool resume) {
+        auto *activation = new WindowActivation(window);
+        QObject::connect(mediaControl, &MediaControl::activateRequested, activation, [window, &backend, activation](bool resume) {
             backend.viewRaised();
             if (backend.tvMode() && window->visibility() != QWindow::FullScreen) window->showFullScreen();
             else if (!window->isVisible() || window->visibility() == QWindow::Minimized) window->showNormal();
-            window->requestActivate();
-            if (QGuiApplication::platformName().startsWith("wayland")) {
-                if (!window->isActive()) refocus->start(0);
-                else if (!refocus->isActive()) refocus->start(90);
-            }
+            activation->request();
             if (resume) backend.resumeLatest();
         });
     }
