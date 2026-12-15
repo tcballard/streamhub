@@ -1,4 +1,4 @@
-"""Measure Down and Back on the private 720p seat used by provider_wayland."""
+"""Measure Down and Back on the private TV seat used by provider_wayland."""
 import json
 import math
 from statistics import fmean, median
@@ -8,7 +8,7 @@ import time
 from provider_report import drop_window
 
 
-def control_clip(root, env, fps, *, seconds=28, audio=True):
+def control_clip(root, env, fps, *, height=720, seconds=28, audio=True):
     # A moving, unencrypted local movie. Keep one small patch white so that
     # appearance of the dark menu can be detected independently of the frame.
     path = root / f"controls-{fps}.mp4"
@@ -16,18 +16,18 @@ def control_clip(root, env, fps, *, seconds=28, audio=True):
     encoding = ["-c:a", "aac", "-b:a", "96k"] if audio else []
     sp.run([
         "ffmpeg", "-nostdin", "-v", "error", "-filter_threads", "1",
-        "-f", "lavfi", "-i", f"testsrc2=size=1280x720:rate={fps}",
+        "-f", "lavfi", "-i", f"testsrc2=size={height * 16 // 9}x{height}:rate={fps}",
         *tone, "-t", str(seconds),
-        "-vf", "drawbox=x=550:y=340:w=160:h=120:color=white:t=fill",
+        "-vf", "drawbox=x=iw/2-90:y=ih/2-20:w=160:h=120:color=white:t=fill",
         "-c:v", "libx264", "-threads:v", "1", "-preset", "ultrafast", "-g", str(fps),
         "-crf", "25", "-pix_fmt", "yuv420p", *encoding, path,
     ], env=env, cwd=root, timeout=90, check=True)
     return str(path)
 
 
-def summary(rows, fps):
+def summary(rows, fps, height=720):
     """Check video progression independently of the audio clock and the menu."""
-    assert len(rows) >= 15 and all(r["height"] == 720 for r in rows)
+    assert len(rows) >= 15 and all(r["height"] == height for r in rows), "incomplete clip or wrong rendition"
     for key in ("position", "frames", "elapsed_ms"):
         assert all(b[key] > a[key] for a, b in zip(rows, rows[1:])), f"stalled {key}"
     first, last = rows[0], rows[-1]
@@ -37,7 +37,7 @@ def summary(rows, fps):
     drops = drop_window(rows)
     assert drops is not None, "missing or reset drop counters"
     result = {
-        "source_fps": fps, "rendered_fps": round(rate, 3), "drops": drops,
+        "source_height": height, "source_fps": fps, "rendered_fps": round(rate, 3), "drops": drops,
         "codec": last.get("codec"), "decoder": last.get("decoder"),
         "median_cpu": median(r["cpu"] for r in rows),
     }
@@ -52,9 +52,12 @@ def summary(rows, fps):
     return result
 
 
-def measure_menu(owner, samples, call, shot, out, fps):
+def measure_menu(owner, samples, call, shot, out, fps, *, height, display):
+    # Keep the probe on the central white patch even when the player scales it.
+    probe = f"{display[0] // 2 - 40},{display[1] // 2 + 25} 24x18"
+
     def menu_visible():
-        data = call("grim", "-g", "600,385 24x18", "-t", "ppm", "-")
+        data = call("grim", "-g", probe, "-t", "ppm", "-")
         header = b"P6\n24 18\n255\n"
         assert data.startswith(header) and len(data) == len(header) + 24*18*3
         return fmean(data[len(header):]) < 145
@@ -79,7 +82,8 @@ def measure_menu(owner, samples, call, shot, out, fps):
     assert owner.wait(25) == 0, "incomplete local playback"
     rows = samples.copy()
     report = {
-        **summary(rows, fps),
+        **summary(rows, fps, height),
+        "display_height": display[1],
         "median_ms": {k: round(median(values), 2) for k, values in trials.items()},
         "max_ms": {k: max(values) for k, values in trials.items()},
     }

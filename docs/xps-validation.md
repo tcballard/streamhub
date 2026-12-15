@@ -70,6 +70,24 @@ Another public result supplied 720p at 59.94 fps on a 60 Hz private display. The
 
 The public web checks used disposable, signed-out profiles. BBC iPlayer accepted a remote search, opened an episode and required sign-in on Play. Back restored the episode and the original search result. Right selected the adjacent card. All eight sampled processes exited. Netflix, Prime Video, Disney+, Max, Apple TV+, Twitch, Paramount+, ITVX and Plex displayed a landing page, consent or account prompt. These observations do not establish access to protected media, audible audio or full player controls. A local server stood in for Jellyfin and a custom app.
 
+### Full HD playback
+
+The XPS played public H.264 video on a separate 1920 × 1080 Wayland display at 60 Hz using Intel `vaapi-copy`. We checked the player window and screenshot dimensions separately from the decoded video height. The graphics counters also showed activity on the Intel video engine. A 1080p quality limit alone did not guarantee that resolution. One NASA result played at 720p and 59.94 fps, which the strict check rejected.
+
+| Public YouTube test | Measured interval | Rendered fps | First frame | Initial presentation drops | Later presentation drops | Decoder drops |
+|---|---:|---:|---:|---:|---:|---:|
+| Earth views, 1080p30 on `76c63b5` | 30 min | 30.00 | 1,558 ms | 6 | 0 | 0 |
+| Blender Foundation short, 1080p60 on `76c63b5` | 48 s | 60.00 | 500 ms | 19 | 0 | 0 |
+| Same short after the quality change fix | 49 s | 60.00 | 434 ms | 17 | 0 | 0 |
+
+The half-hour run recorded 54,672 frames including initial observation. Every recorded position and frame count advanced. No cache pauses occurred. Three seek pairs, pause, resume and reconnect passed. Other checks ran on the XPS during the stream. Differences in initial drops and startup time between individual runs are insufficient to establish a speedup.
+
+On the laptop layout at 1920 × 1200, the fresh profile selected 1080p. Clicking the resolution to move from Auto to the same 1080p track used to reopen the file. The frame counter went from 401 to 11 and the buffer fell from 3.88 seconds to zero. With the change, playback advanced from 277 to 377 frames without reopening. Selecting a different resolution while paused still loaded the new track at the paused position. The automated playback fixture covers both fresh and cached manifests and a different track at the same height.
+
+One later public request returned HTTP 403. The desktop still exposed playback controls behind the error. In a separate loopback test, clicking the quality button there sent a second player request. With the fix the count stayed at one. The error card retained Retry and Back. The controls also stay hidden during Up Next.
+
+The [Apple TV HD results](../README.md#historical-apple-tv-hd-checks-12-december-2026) cover local H.264 at 1080p30. The tested TV framebuffer was 1280 × 720. Native 1080p output and sustained 1080p streaming on that device remain unverified.
+
 ### Playback controls on Wayland
 
 libmpv can start waiting for a frame up to 50 ms before presentation. That wait runs on Qt Quick's render thread. It can delay a change to the menu even if decoding and the GPU are keeping up. We compared that default with 8 ms and 20 ms in a temporary instrumented player. At 60 fps the 8 ms setting increased the 95th percentile time from the mpv target to Qt’s swap signal from 16.3 to 22.8 ms. The swap signal is a proxy for presentation. The renderer still follows the player clock.

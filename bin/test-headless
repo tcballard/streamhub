@@ -194,7 +194,9 @@ def run(env):
                  'browse', 'customServiceRoundTrip',
                  'shelf', 'searchAndRecovery', 'historyProtection', 'historyFocus', 'navigationTiming']
         if args.check == 'playback':
-            cases = ['touchPlayback', 'playback', 'captionsAndResume', 'refreshFailedStart', 'mediaServerRefusal', 'retryAndMenuResume', 'queueControls', 'qualityRetainsPlaybackState', 'qualityRefreshFailure', 'desktopAndTvModes']
+            cases = ['touchPlayback', 'playback', 'captionsAndResume', 'refreshFailedStart', 'mediaServerRefusal',
+                     'retryAndMenuResume', 'queueControls', 'sameQualityKeepsBuffer', 'qualityRetainsPlaybackState',
+                     'qualityRefreshFailure', 'desktopAndTvModes']
             env['TV_TEST_CLIP'] = str(clip)
             env['QSG_INFO'] = '1'
         sp.run([build/'tv_ui', *cases], env=env, check=True, timeout=120)

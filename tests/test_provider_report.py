@@ -40,6 +40,18 @@ class Report(unittest.TestCase):
             with self.assertRaises(AssertionError):
                 summary(invalid, 25)
 
+    def test_full_hd_requires_actual_source_height_throughout(self):
+        rows = [{**counter(t * 1000, 0), "position": t, "frames": t * 60,
+                 "height": 1080, "estimated-vf-fps": 60, "cpu": 30} for t in range(1, 20)]
+        report = summary(rows, 60, height=1080)
+        self.assertEqual(report["source_height"], 1080)
+        self.assertEqual(report["rendered_fps"], 60)
+        with self.assertRaises(AssertionError):
+            summary(rows, 60)
+        rows[7]["height"] = 720
+        with self.assertRaises(AssertionError):
+            summary(rows, 60, height=1080)
+
     def test_no_diagnostics_from_previous_open(self):
         attempts = events("open", "http-5xx", "open-error", "open-split")
         self.assertIsNone(media_failure(attempts))

@@ -761,7 +761,16 @@ void Backend::acceptStream(ResolvedStream stream) {
         failStream(tr("Quality change failed"));
         return;
     }
-    if (m_previousQuality >= 0 && m_player && m_player->loaded()) {
+    QVariantList qualities;
+    for (int h : stream.availableHeights)
+        qualities.append(h);
+    const bool replacing = m_previousQuality >= 0 && m_player && m_player->loaded();
+    // Auto and a manual choice may resolve to the same tracks. Keep mpv's
+    // buffer in that case. Equal heights alone can hide a codec or fps change.
+    const bool unchanged = replacing && stream.selectedHeight == m_currentQuality
+        && stream.videoUrl == m_currentVideoStreamUrl && stream.audioUrl == m_currentAudioStreamUrl
+        && stream.captionUrl == m_currentCaptionUrl && qualities == m_availableQualities;
+    if (replacing && !unchanged) {
         savePlayerProgress();
         m_currentResumePosition = m_player->position();
         emit currentVideoChanged();
@@ -769,15 +778,14 @@ void Backend::acceptStream(ResolvedStream stream) {
     m_previousQuality = -1;
     setResolvingStream(false);
     setStreamError({});
+    if (unchanged) return;
     m_currentVideoStreamUrl = stream.videoUrl;
     m_currentAudioStreamUrl = stream.audioUrl;
     m_currentCaptionUrl = stream.captionUrl;
     m_currentQuality = stream.selectedHeight;
     if (m_sponsorBlockEnabled && !m_sponsorReply && m_sponsorSegments.isEmpty())
         fetchSponsorSegments(InnerTube::extractVideoId(m_currentUrl));
-    m_availableQualities.clear();
-    for (int h : stream.availableHeights)
-        m_availableQualities.append(h);
+    m_availableQualities = std::move(qualities);
     emit streamReady(m_currentVideoStreamUrl, m_currentAudioStreamUrl, m_currentCaptionUrl);
 }
 
@@ -923,7 +931,9 @@ void Backend::setPreferredQuality(int height, double currentPosition) {
     if (m_playing && !m_currentUrl.isEmpty()) {
         const QString videoId = InnerTube::extractVideoId(m_currentUrl);
         if (!videoId.isEmpty()) {
-            if (m_currentResumePosition != currentPosition) {
+            // An active replacement captures its actual position in acceptStream.
+            // Leave no pending seek when the request fails or keeps the same file.
+            if (m_previousQuality < 0 && m_currentResumePosition != currentPosition) {
                 m_currentResumePosition = qMax(0.0, currentPosition);
                 emit currentVideoChanged();
             }

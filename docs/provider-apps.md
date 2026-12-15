@@ -65,6 +65,10 @@ Auto playback prefers suitable AVC tracks on TV and low-memory ARM. With equival
 
 The small-ARM profile retains PowerVR single-pass 8-bit rendering and two libavcodec threads. The low-memory ARM default is 720p. `STREAMHUB_MAX_HEIGHT` accepts 360, 480, 720 and 1080. TV and low-memory ARM also respect the existing saved Orchard limit. WPE on j42d keeps the Skia composition override. Neither a codec listing nor a successful decode in QEMU establishes accelerated playback on the device.
 
+**Choosing 1080p in native YouTube.** During TV playback press Down, move to **Quality**, highlight **1080p** and press Select. The row appears when several qualities are available. **Auto** restores the device limit. On a desktop or touchscreen, click or tap the current resolution to cycle through the choices. The choice applies to this video. The Apple TV HD image tested in December uses a 1280 × 720 framebuffer. A 1080p source there is scaled down to fit. Selecting it does not change the HDMI mode.
+
+Switching between Auto and a manual choice keeps the current buffer if the video, audio, captions and quality list are unchanged. StreamHub can still switch between different tracks of the same resolution. A failed quality lookup leaves the playing video in place.
+
 The player limits speculative reads to 45 seconds. The demuxer byte ceilings are 48 MiB forward and 12 MiB back on a normal host, 32/8 MiB on other low-memory machines and 24/8 MiB on small ARM. Each demuxer, including a separate audio track, has its own limits. The rewind cache cannot borrow unused forward space. The limits exclude decoder surfaces and UI memory. `STREAMHUB_STATS=1` also records the main demuxer's estimated total and forward packet bytes when available. Above 720p, mpv fills a short initial buffer. Returning to 720p or below clears this setting.
 
 A failed first media open after a playable YouTube response can request one fresh manifest with the same session. The startup clock and resume position are retained. If the new response repeats the same failing media URLs, Auto can pick a lower advertised rendition from that response. An explicit quality selection stays fixed. The cache discards failed and expired entries. An explicit refusal from the service goes to the error screen. When mpv reports HTTP 401, 403, 407, 429 or 451 while opening the media, the app shows the status, skips automatic recovery and selects Back. Retry remains available for a later manual attempt. Other initial failures offer Retry and Back after the single refresh. Failed thumbnail downloads release their slots after ten seconds without transfer progress and can retry following a successful feed refresh. Video playback drops off-screen artwork references. Native feed responses are capped at 8 MiB, player metadata at 4 MiB, visitor data and playlists at 1 MiB each, and optional sponsor data at 256 KiB per response.
@@ -337,7 +341,7 @@ python3 -B tests/provider_wayland.py build/apps --play-public --height 720 \
     --clocked-audio --render-node /dev/dri/renderD128 --out "$out/live"
 ```
 
-To check repeated starts and returns, use the test receiver with a private compositor. The test traverses the first four cards, checks that playback advances and returns to the same card each time. It records the actual stream height and memory after every stop. Leave out `--require-height` because results may offer different resolutions.
+To check repeated starts and returns, use the test receiver with a private compositor. The test traverses the first row, checks that playback advances and returns to the same card each time. It records the actual stream height and memory after every stop. Leave out `--require-height` because results may offer different resolutions.
 
 ```bash
 python3 -B tests/provider_wayland.py build/apps --form tv --play-public --play-cycles 10 \
@@ -345,14 +349,24 @@ python3 -B tests/provider_wayland.py build/apps --form tv --play-public --play-c
     --render-node /dev/dri/renderD128 --out "$out/repeated"
 ```
 
-Public playback uses a private 1280 × 720 display at 60 Hz. When both counters are available, the test reports the presentation and decoder drops seen by the first mpv sample and the increases since that sample. It uses the time of the asynchronous property requests. A reset or missing counter prevents this comparison. A confirmed media open failure reports the HTTP status class or a known refusal code even if the remote is still waiting for the player. HTTP warnings alone do not establish a failed open.
+The playback tests use a private 1280 × 720 display at 60 Hz by default. `--display-height 1080` selects 1920 × 1080 at 60 Hz. The harness checks the mode, player window and screenshot dimensions. `--height` separately sets the local clip height or the public quality limit. Use `--require-height` for public playback to reject a lower rendition. To test downscaling, use `--height 1080 --display-height 720`.
 
-For an extended run, use a visible result whose duration exceeds the requested time. Duration matching requires ImageMagick and Tesseract. The public catalogue can change. The harness fails if there is no matching result or the requested resolution is unavailable. It records display and decoder counters, cache waits, per-thread CPU, available DRM engine counters and save timings. Media addresses and raw mpv diagnostics stay out of the report.
+When both counters are available, the test reports the presentation and decoder drops seen by the first mpv sample and the increases since that sample. It uses the time of the asynchronous property requests. A reset or missing counter prevents this comparison. A confirmed media open failure reports the HTTP status class or a known refusal code even if the remote is still waiting for the player. HTTP warnings alone do not establish a failed open.
+
+For an extended run, choose a result at least 25 seconds longer than the test. Duration matching requires ImageMagick and Tesseract. The harness checks the first two rows, confirms focus and compares the selected duration with the player's duration. Public search results and available tracks can change. Inspect the saved results screenshot to confirm the title and check `estimated-vf-fps` in `metrics.json` for the actual source rate. The `motion` search targets a 60 fps upload and `orbit` looks for long Earth views. The test records display and decoder counters, cache waits, per-thread CPU, available DRM engine counters and save timings. Media addresses and raw mpv diagnostics stay out of the report.
 
 ```bash
 python3 -B tests/provider_wayland.py build/apps --play-public --height 720 --require-height \
     --match-duration 2:11:44 --sustain-seconds 1800 --clocked-audio \
     --render-node /dev/dri/renderD128 --out "$out/public-30m"
+python3 -B tests/provider_wayland.py build/apps --controls-fps 60 --height 1080 --display-height 1080 \
+    --render-node /dev/dri/renderD128 --out "$out/controls-1080p60"
+python3 -B tests/provider_wayland.py build/apps --play-public --height 1080 --display-height 1080 \
+    --require-height --public-sample motion --match-duration 10:35 --observe-seconds 45 \
+    --clocked-audio --render-node /dev/dri/renderD128 --out "$out/public-motion"
+python3 -B tests/provider_wayland.py build/apps --play-public --height 1080 --display-height 1080 \
+    --require-height --public-sample orbit --match-duration 59:04 --sustain-seconds 1800 \
+    --clocked-audio --render-node /dev/dri/renderD128 --out "$out/public-1080p30"
 python3 -IB tests/codec_matrix.py --build build/apps --repeats 2 \
     --render-node /dev/dri/renderD128 --out "$out/codecs"
 ```

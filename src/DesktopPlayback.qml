@@ -7,6 +7,8 @@ Item {
     required property var host
     required property var player
     objectName: "desktopPlayback"
+    // Keep the transport from handling clicks behind Retry, Back or Up Next.
+    visible: !host.playbackFailed && !host.upNextVideo
 
     // Top cinema gradient OSD
     Rectangle {

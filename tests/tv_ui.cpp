@@ -1520,7 +1520,27 @@ private slots:
             QVERIFY(!message.contains("private-check"));
             QVERIFY(!backend.resolvingStream());
             QVERIFY(!backend.refreshFailedStart());
-            if (status == 403) shot("access-refused");
+            if (status == 403) {
+                shot("access-refused");
+                backend.setTvMode(false);
+                QTRY_VERIFY(window->findChild<QQuickItem *>("desktopPlayback"));
+                auto *controls = window->findChild<QQuickItem *>("desktopPlayback");
+                QVERIFY(QMetaObject::invokeMethod(window, "wakeOsd"));
+                QTest::qWait(250);
+                shot("desktop-refused");
+                // Clicking where the quality button was must not retry a refusal.
+                QQuickItem *label = nullptr;
+                for (auto *child : controls->findChildren<QQuickItem *>()) {
+                    if (child->property("text").toString() == "720p") label = child;
+                }
+                QVERIFY(label);
+                const QPoint point = label->mapToScene(label->boundingRect().center()).toPoint();
+                QVERIFY(window->contentItem()->contains(point));
+                QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, point);
+                QCOMPARE(offline.playerRequests, previousRequests);
+                QVERIFY(!controls->isVisible());
+                backend.setTvMode(true);
+            }
             if (status == 429) shot("rate-limit");
             QVERIFY(window->property("secondaryAction").toBool());
             press(Qt::Key_Return);
@@ -1640,6 +1660,57 @@ private slots:
         press(Qt::Key_Escape);
         QVERIFY(!backend.playing());
     }
+    void sameQualityKeepsBuffer() {
+        const auto clip = qEnvironmentVariable("TV_TEST_CLIP");
+        if (clip.isEmpty()) QSKIP("Requires the EGL playback fixture");
+        Offline offline;
+        Backend backend(nullptr, dir.filePath("same-quality.json"), &offline, true);
+        backend.setSponsorBlockEnabled(false);
+        backend.playVideo("abcdefghijk", "Same track");
+        QVERIFY(offline.last);
+        if (offline.last->url().path() == "/sw.js_data")
+            offline.last->succeed("[\"Cg0000000000000000000000000000\"]");
+        QVERIFY(offline.last->url().path().endsWith("/player"));
+        const QByteArray tracks = R"({"playabilityStatus":{"status":"OK"},"streamingData":{
+            "expiresInSeconds":"12","formats":[{"height":720,"url":"https://test.invalid/first"}]}})";
+        offline.last->succeed(tracks);
+        QCOMPARE(backend.currentQuality(), 720);
+
+        // Only the local file reaches libmpv. Observe the signal that normally
+        // replaces it in Main.qml, including after a fresh manifest lookup.
+        QQuickWindow view;
+        view.resize(640, 360);
+        MpvItem player(view.contentItem());
+        player.setSize(view.size());
+        backend.attachPlayer(&player);
+        view.show();
+        player.loadDirectStream(QUrl::fromLocalFile(clip).toString());
+        QTRY_VERIFY(player.loaded() && player.position() > .25);
+        QSignalSpy replacements(&backend, &Backend::streamReady);
+        for (int quality : {720, 0}) {
+            backend.setPreferredQuality(quality, player.position());
+            QVERIFY(backend.resolvingStream());
+            offline.last->succeed(tracks);
+            QVERIFY(!backend.resolvingStream());
+            QCOMPARE(backend.preferredQuality(), quality);
+            QCOMPARE(replacements.count(), 0);
+            QCOMPARE(backend.currentResumePosition(), 0.);
+        }
+        // The same resolution can carry a different frame rate or codec.
+        backend.setPreferredQuality(720, player.position());
+        offline.last->succeed(QByteArray(tracks).replace("/first", "/second").replace("12", "7200"));
+        QCOMPARE(replacements.count(), 1);
+        QCOMPARE(backend.currentVideoStreamUrl(), QString("https://test.invalid/second"));
+        // Returning to Auto from the cached response should also keep playing.
+        const double resume = backend.currentResumePosition();
+        QTRY_VERIFY(player.position() > resume + .25);
+        backend.setPreferredQuality(0, player.position());
+        QVERIFY(!backend.resolvingStream());
+        QCOMPARE(backend.preferredQuality(), 0);
+        QCOMPARE(backend.currentResumePosition(), resume);
+        QCOMPARE(replacements.count(), 1);
+        backend.stopPlayback();
+    }
     void qualityRetainsPlaybackState() {
         if (qEnvironmentVariableIsEmpty("TV_TEST_CLIP")) QSKIP("Requires the EGL playback fixture");
         Translator translator(dir.filePath("language"));
@@ -1743,6 +1814,10 @@ private slots:
         player->seekAbsolute(17.5);
         QTRY_COMPARE(window->property("upNextCountdown").toInt(), 5);
         shot("up-next");
+        backend.setTvMode(false);
+        QTRY_VERIFY(window->findChild<QQuickItem *>("desktopPlayback"));
+        QVERIFY(!window->findChild<QQuickItem *>("desktopPlayback")->isVisible());
+        backend.setTvMode(true);
         press(Qt::Key_Return);
         QCOMPARE(backend.currentUrl(), clips[1].toObject()["url"].toString());
         QCOMPARE(selected(), 1);

@@ -12,6 +12,7 @@ import os
 import re
 import select
 import statistics
+import struct
 import subprocess as sp
 import tempfile
 import threading
@@ -35,6 +36,15 @@ from wpe_wayland import local_sites, media_fixture, stop, until
 
 APP = "org.omarchy.streamhub-youtube"
 HUB = "streamhub"
+# Pixel geometry measured on the private TV seats. Width, columns, cell width
+# and cell height. A source can be larger or smaller than either display.
+TV_GRIDS = {720: (1280, 4, 310, 251), 1080: (1920, 6, 313, 253)}
+PUBLIC_SAMPLES = {
+    "mars": "NASA Perseverance landing on Mars official",
+    "broadcast": "Watch NASA's Perseverance Rover Land on Mars! official NASA broadcast 2021",
+    "orbit": "NASA 4K Earth Views from Space Earth Orbit one hour NASA",
+    "motion": "Big Buck Bunny 60fps 4K Official Blender Foundation Short Film",
+}
 
 
 def test(args, root, cleanup):
@@ -63,7 +73,10 @@ def test(args, root, cleanup):
         QT_QPA_PLATFORM="wayland",
         STREAMHUB_FORM_FACTOR=args.form,
     )
-    layout = dict(tv="1280x720", desktop="1920x1080", laptop="1366x768", phone="375x667", tablet="768x1024")
+    tv_width, columns, cell_width, cell_height = TV_GRIDS[args.display_height]
+    tv_size = (tv_width, args.display_height)
+    layout = dict(tv=f"{tv_width}x{args.display_height}", desktop="1920x1080",
+                  laptop="1366x768", phone="375x667", tablet="768x1024")
 
     if args.render_node:
         env.pop("LIBGL_ALWAYS_SOFTWARE")
@@ -225,21 +238,28 @@ def test(args, root, cleanup):
     def shot(label):
         frame = call("grim", "-")
         assert frame.startswith(b"\x89PNG")
+        if playback:
+            assert struct.unpack_from(">II", frame, 16) == tv_size, "unexpected screenshot size"
+            if label in ("playing", "controls-closed"):
+                window, = apps()
+                rect = window["rect"]
+                assert (rect["width"], rect["height"]) == tv_size, "player did not fill the display"
         if args.out:
             args.out.mkdir(parents=True, exist_ok=True, mode=0o700)
             (args.out / ("native-" + args.form + "-" + label + ".png")).write_bytes(frame)
         return frame
 
-    # With the private empty profile, four 310 px columns start at y=140.
+    # With the private empty profile, the first row starts at y=140.
     # Sample only the default theme's solid border stripe, never thumbnail pixels.
     def column(row=0):
-        ppm = call("grim", "-g", f"0,{140 + row * 251} 1280x3", "-t", "ppm", "-")
+        ppm = call("grim", "-g", f"0,{140 + row * cell_height} {tv_width}x3", "-t", "ppm", "-")
         pixels = ppm.split(b"\n255\n", 1)[-1]
-        if len(pixels) != 1280 * 3 * 3:
-            raise RuntimeError("Unexpected 720p capture size")
-        stripe = pixels[1280 * 3 : 1280 * 6]
+        if len(pixels) != tv_width * 3 * 3:
+            raise RuntimeError("Unexpected focus capture size")
+        stripe = pixels[tv_width * 3 : tv_width * 6]
         matches = [
-            i for i in range(4) if stripe[(50 + i * 310) * 3 : (292 + i * 310) * 3] == b"\xff\xd6\x0a" * 242
+            i for i in range(columns)
+            if stripe[(50 + i * cell_width) * 3 : (292 + i * cell_width) * 3] == b"\xff\xd6\x0a" * 242
         ]
         return matches[0] if len(matches) == 1 else None
 
@@ -470,18 +490,19 @@ context.objects = [
     assert len(outputs) == 1 and outputs[0]["name"].startswith("HEADLESS-") and not apps()
     if playback:
         current = outputs[0]["current_mode"]
-        assert (current["width"], current["height"], current["refresh"]) == (1280, 720, 60000)
+        assert (current["width"], current["height"], current["refresh"]) == (*tv_size, 60000)
         print("Private playback display", mode, flush=True)
     if args.controls_fps:
         from playback_controls import control_clip, measure_menu
-        env.update(STREAMHUB_BENCH_FILE=control_clip(root, env, args.controls_fps),
+        env.update(STREAMHUB_BENCH_FILE=control_clip(root, env, args.controls_fps, height=args.height),
                    STREAMHUB_BENCH_SECONDS="20")
         spawn("wtype", "-s", "35000")
         owner = spawn(args.build / "streamhub-youtube", "--tv", "--stats", measure=True)
         until(lambda: len(samples) >= 2 and samples[-1]["frames"] > 10, "local fixture", 9)
         assert any(p.resolve() == args.render_node for p in Path(f"/proc/{owner.pid}/fd").iterdir())
         check_audio()
-        measure_menu(owner, samples, call, shot, args.out, args.controls_fps)
+        measure_menu(owner, samples, call, shot, args.out, args.controls_fps,
+                     height=args.height, display=tv_size)
         until(lambda: not apps(), "local player cleanup")
         return
     spawn("wtype", "-s", str(90000 + 1000 * (args.sustain_seconds + args.observe_seconds)
@@ -721,11 +742,7 @@ context.objects = [
             time.sleep(0.25)
             shot("remote")
 
-        query = (
-            "Watch NASA's Perseverance Rover Land on Mars! official NASA broadcast 2021"
-            if args.sustain_seconds
-            else "NASA Perseverance landing on Mars official"
-        )
+        query = PUBLIC_SAMPLES[args.public_sample or ("broadcast" if args.sustain_seconds else "mars")]
         if args.receiver:
             insert_search(args.receiver, root, env, owner.pid, query, native=True, on_edit=editing_snapshot)
             print("PASS native receiver edit, submission and stale command rejection", flush=True)
@@ -735,14 +752,20 @@ context.objects = [
             assert remote.SearchText(token, query, True)
         assert not remote.SearchText(token, "late", True)
         time.sleep(4)
+        until(lambda: column() == 0, "first visible search result", 8)
         index = args.result_index
         if args.match_duration:
             # The ordering of public results changes. Match the visible duration
-            # badges on the first two rows of this fixed 1280x720 test seat.
+            # badges on the first two rows. Stay inside the dark rectangle or
+            # a bright thumbnail can turn into spurious digits.
             picture = shot("choices")
             index = None
-            for i in range(8):
-                crop = f"84x33+{235 + (i % 4) * 311}+{274 + (i // 4) * 252}"
+            badge_width = 9 * len(args.match_duration) + 8
+            for i in range(columns * 2):
+                row, col = divmod(i, columns)
+                x = (col + 1) * cell_width + 5 - badge_width
+                y = (row + 1) * cell_height + 29
+                crop = f"{badge_width}x22+{x}+{y}"
                 badge = sp.check_output(
                     [
                         "magick",
@@ -755,7 +778,7 @@ context.objects = [
                         "-colorspace",
                         "gray",
                         "-threshold",
-                        "86%",
+                        "60%",
                         "-negate",
                         "png:-",
                     ],
@@ -802,15 +825,23 @@ context.objects = [
             else:
                 key("Return")
 
+        def check_height():
+            if args.require_height:
+                for sample in samples:
+                    if sample["height"] != args.height:
+                        raise RuntimeError(f"Requested {args.height}p, received {sample['height']:g}p")
+
         playing = lambda: str(properties.Get("org.mpris.MediaPlayer2.Player", "PlaybackStatus"))
         try:
             with receiver() as wire:
                 if wire:
                     wire.expect(b"State Home " + wire.sink + b" 0")
-                for _ in range(index // 4):
+                for _ in range(index // columns):
                     wire.navigate(b"Down") if wire else key("Down")
-                for _ in range(index % 4):
+                for _ in range(index % columns):
                     wire.navigate(b"Right") if wire else key("Right")
+                # A partial row clamps focus to the last available card.
+                until(lambda: column(index // columns) == index % columns, "focused requested result", 3)
                 shot("results")
                 start_result(wire)
             time.sleep(1)
@@ -827,11 +858,9 @@ context.objects = [
                     raise RuntimeError("Selected duration did not match the visible badge")
             time.sleep(args.observe_seconds)
             shot("playing")
-            assert len(samples) >= 3 and samples[-1]["position"] > samples[0]["position"], (
-                "no advancing frames"
-            )
-            if args.require_height and samples[-1]["height"] != args.height:
-                raise RuntimeError("Requested rendition unavailable")
+            assert len(samples) >= 3 and samples[-1]["position"] > samples[0]["position"], "stalled clock"
+            assert samples[-1]["frames"] > samples[0]["frames"], "no advancing frames"
+            check_height()
             if args.sustain_seconds:
                 # Keep only counters from this private player, even if a
                 # changing public results order selects an unexpected video.
@@ -841,7 +870,7 @@ context.objects = [
                     raise RuntimeError("Select a longer result for this run")
                 track_id = track.get("mpris:trackid")
                 del track
-                before = samples[-1]["position"]
+                before = samples[-1]
                 # Exercise a remote peer leaving with playback in progress.
                 client.close()
                 time.sleep(4)
@@ -851,14 +880,15 @@ context.objects = [
                 player = dbus.Interface(obj, interface)
                 remote = dbus.Interface(obj, "org.omarchy.StreamHub")
                 assert not remote.SearchText(token, "late", True)
-                assert playing() == "Playing" and samples[-1]["position"] > before + 1
+                assert playing() == "Playing" and samples[-1]["position"] > before["position"] + 1
+                assert samples[-1]["frames"] > before["frames"], "video stalled during disconnect"
                 print(
                     "PASS progress after bus peer disconnect and stale edit rejection on reconnect",
                     flush=True,
                 )
                 start = time.monotonic()
                 last_progress = start
-                previous = samples[-1]["position"]
+                previous = samples[-1]
                 resources = []
                 usage = []
                 next_checkpoint = 0
@@ -870,18 +900,20 @@ context.objects = [
                         now = time.monotonic()
                         elapsed = now - start
                         current = samples[-1]
-                        if current["position"] > previous:
+                        if current["position"] > previous["position"] and current["frames"] > previous["frames"]:
                             last_progress = now
                         if (
-                            current["position"] < previous - 1
+                            current["position"] < previous["position"] - 1
+                            or current["frames"] < previous["frames"]
                             or now - last_progress > 15
                             or owner.poll() is not None
                         ):
                             raise RuntimeError("Unexpected reset or stall during sustained playback")
-                        previous = current["position"]
+                        previous = current
                         if args.out:
                             usage.append(thread_sample(owner.pid))
                         if elapsed >= next_checkpoint or elapsed >= args.sustain_seconds:
+                            check_height()
                             assert properties.Get(interface, "Metadata").get("mpris:trackid") == track_id
                             if args.clocked_audio:
                                 assert virtual_sink()["state"] == "RUNNING"
@@ -897,7 +929,7 @@ context.objects = [
                                 "frames",
                                 current["frames"],
                                 "position",
-                                round(previous, 1),
+                                round(current["position"], 1),
                                 "MiB",
                                 current["rss_mib"],
                                 flush=True,
@@ -977,6 +1009,7 @@ context.objects = [
                 else:
                     player.PlayPause()
                 until(lambda: playing() == "Playing", "resume")
+            resume_frames = samples[-1]["frames"]
             if args.receiver:
                 detached = position()
                 time.sleep(1.5)
@@ -986,6 +1019,8 @@ context.objects = [
                     print("PASS receiver reconnect with advancing video and no repeated pause", flush=True)
             time.sleep(2)
             shot("resumed")
+            assert samples[-1]["frames"] > resume_frames, "video stalled after resume"
+            check_height()
             print("PASS live public start, pause, resume")
             if args.play_cycles > 1:
                 # Reuse one playback owner. Traverse the first row in both
@@ -996,7 +1031,7 @@ context.objects = [
                     wire.video_state(paused=False)
                     for cycle in range(args.play_cycles):
                         if cycle:
-                            if index in (0, 3):
+                            if index in (0, columns - 1):
                                 direction = 1 if index == 0 else -1
                             index += direction
                             wire.navigate(b"Right" if direction > 0 else b"Left")
@@ -1052,9 +1087,9 @@ context.objects = [
                             wire.navigate(b"Back")
                         else:
                             key("Escape")
-                until(lambda: column(index // 4) == index % 4, "focus on previous result after EOF", 3)
+                until(lambda: column(index // columns) == index % columns, "focus on previous result after EOF", 3)
                 time.sleep(5.2)
-                assert playing() == "Stopped" and column(index // 4) == index % 4
+                assert playing() == "Stopped" and column(index // columns) == index % columns
                 assert sum(t["event"] == "loaded" for t in timings) == loaded
                 shot("returned")
                 print("PASS end of video, return to results and no unwanted autoplay", flush=True)
@@ -1062,6 +1097,7 @@ context.objects = [
             shot("failure")
             if args.out:
                 (args.out / "timings.json").write_text(json.dumps(timings, indent=2) + "\n")
+                (args.out / "failure-metrics.json").write_text(json.dumps(samples, indent=2) + "\n")
             print("Public playback incomplete, status", playing())
             # A refused stream never enters Video state. Surface the confirmed
             # player error instead of blaming the controller for the timeout.
@@ -1229,17 +1265,22 @@ if __name__ == "__main__":
         help="try anonymous public playback via the TV remote DBus interface",
     )
     parser.add_argument("--controls-fps", type=int, choices=(24, 25, 30, 60),
-                        help="measure the TV playback menu on a 720p clip with private clocked audio")
+                        help="measure the TV playback menu using a local clip with private clocked audio")
     audio = parser.add_mutually_exclusive_group()
     audio.add_argument("--null-pcm", action="store_true", help="simulate an unclocked ALSA null sink")
     audio.add_argument(
         "--clocked-audio", action="store_true", help="play through an isolated timed PipeWire sink"
     )
-    parser.add_argument("--height", type=int, choices=(360, 480, 720, 1080), default=720)
+    parser.add_argument("--height", type=int, choices=(360, 480, 720, 1080), default=720,
+                        help="source quality limit for public playback or local clip height (default 720)")
+    parser.add_argument("--display-height", type=int, choices=TV_GRIDS, default=720,
+                        help="private 16:9 TV playback display height (default 720)")
+    parser.add_argument("--public-sample", choices=PUBLIC_SAMPLES,
+                        help="public search preset (default mars, or broadcast for sustained playback)")
     parser.add_argument("--play-cycles", type=int, default=1, choices=range(1, 21), metavar="1–20",
                         help="start and stop public videos across the top row using the receiver")
     choice = parser.add_mutually_exclusive_group()
-    choice.add_argument("--result-index", type=int, choices=range(8), default=0)
+    choice.add_argument("--result-index", type=int, default=0, help="zero-based index within the first two rows")
     choice.add_argument(
         "--match-duration", help="locate a public duration badge with ImageMagick and Tesseract, e.g. 3:09"
     )
@@ -1256,11 +1297,15 @@ if __name__ == "__main__":
         help="keep a long public result playing for 15–3600 seconds and reconnect the remote peer",
     )
     args = parser.parse_args()
+    if args.display_height != 720 and not (args.play_public or args.controls_fps):
+        parser.error("--display-height requires --play-public or --controls-fps")
+    if not 0 <= args.result_index < 2 * TV_GRIDS[args.display_height][1]:
+        parser.error("--result-index must be in the first two rows of the selected display")
     if args.controls_fps and (args.form != "tv" or not args.render_node or args.play_public
                               or args.desktop_entries or args.receiver or args.hub_first
-                              or args.height != 720 or args.cycles != 2
+                              or args.height not in TV_GRIDS or args.cycles != 2
                               or args.leave_cycles or args.refocus_cycles != 1):
-        parser.error("--controls-fps requires --render-node and runs separately on the 720p TV seat")
+        parser.error("--controls-fps requires --render-node and runs separately with a 720p or 1080p clip")
     if args.match_duration and not re.fullmatch(
         r"(?:[0-9]{1,2}:)?[0-9]{1,2}:[0-5][0-9]", args.match_duration
     ):
@@ -1275,6 +1320,7 @@ if __name__ == "__main__":
         parser.error("--play-cycles needs --play-public and --receiver with the default result only")
     if (
         (args.clocked_audio and not args.controls_fps)
+        or args.public_sample
         or args.null_pcm
         or args.result_index
         or args.sustain_seconds
