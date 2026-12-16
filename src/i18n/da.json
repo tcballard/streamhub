@@ -44,6 +44,8 @@
   "Continue Watching": "Fortsæt med at se",
   "Control Center": "Kontrolcenter",
   "Could not connect to YouTube (%1)": "Kunne ikke forbinde til YouTube (%1)",
+  "Can't connect securely to YouTube. Check your network.": "Kan ikke oprette en sikker forbindelse til YouTube. Tjek dit netværk.",
+  "Can't connect securely to the video server. Check your network.": "Kan ikke oprette en sikker forbindelse til videoserveren. Tjek dit netværk.",
   "Could not load video stream (%1)": "Kunne ikke indlæse videostream (%1)",
   "Could not parse video stream": "Kunne ikke læse videostream",
   "Could not read search results": "Kunne ikke læse søgeresultater",

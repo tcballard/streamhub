@@ -45,7 +45,7 @@ ApplicationWindow {
     readonly property bool rightToLeft: Qt.application.layoutDirection === Qt.RightToLeft
     readonly property bool compact: !backend.tvMode && (win.width < 640 || backend.formFactor === "phone")
     readonly property bool typing: transport.opened || help.visible || tvSearch.visible || (searchField && searchField.activeFocus) || backend.activeWebUrl.length > 0 || servicesModal.visible || controlCenter.visible
-    property string focusZone: (standalone || backend.tvMode) && !hasResults ? "hero" : "grid"
+    property string focusZone: hasResults ? "grid" : "hero"
     property string railReturn: "grid"
     function enterRail() {
         railReturn = focusZone
@@ -170,8 +170,10 @@ ApplicationWindow {
                 if (index < 0) resultsGrid.positionViewAtBeginning()
                 else Qt.callLater(resultsGrid.revealSelection)
             }
-            if ((win.tvEmpty || (win.standalone && !win.hasResults)) && win.focusZone === "grid") win.focusZone = "hero"
-            if (win.standalone && win.hasResults && win.focusZone === "hero") win.focusZone = "grid"
+            // Enter must reach Retry even after an empty desktop launch.
+            // Leave the rail, history and search controls alone during a refresh.
+            if (!win.hasResults && win.focusZone === "grid") win.focusZone = "hero"
+            if (win.hasResults && win.focusZone === "hero" && index < 0) win.focusZone = "grid"
         }
         function onCurrentVideoChanged() {
             win.hudText = ""
@@ -300,7 +302,7 @@ ApplicationWindow {
         if (win.featuredVideo)
             backend.playVideo(win.featuredVideo.url, win.featuredVideo.title,
                               win.featuredVideo.channel, win.featuredVideo.thumbnail)
-        else if (backend.tvMode && backend.searchRetryable)
+        else if (backend.searchRetryable)
             backend.retrySearch()
         else if (backend.tvMode && backend.searchError.length)
             win.openSearch()

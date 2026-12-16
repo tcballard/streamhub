@@ -92,6 +92,8 @@
   "Continue Watching": "Continue Watching",
   "Control Center": "Control Center",
   "Could not connect to YouTube (%1)": "Could not connect to YouTube (%1)",
+  "Can't connect securely to YouTube. Check your network.": "Can't connect securely to YouTube. Check your network.",
+  "Can't connect securely to the video server. Check your network.": "Can't connect securely to the video server. Check your network.",
   "Could not load video stream (%1)": "Could not load video stream (%1)",
   "Could not parse video stream": "Could not parse video stream",
   "Could not read search results": "Could not read search results",

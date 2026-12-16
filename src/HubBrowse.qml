@@ -348,7 +348,7 @@ Item {
                                 id: heroPlayBtn
                                 visible: !host.tvEmpty || !backend.searching
                                 text: host.featuredVideo ? qsTr("▶  Play Now")
-                                      : backend.tvMode && backend.searchRetryable ? qsTr("Retry")
+                                      : backend.searchRetryable ? qsTr("Retry")
                                       : backend.tvMode && backend.searchError.length ? qsTr("Search YouTube")
                                       : backend.searchError.length ? qsTr("Open YouTube in browser")
                                       : qsTr("▶  Browse Trending")

@@ -82,6 +82,11 @@ public:
         setFinished(true);
         emit finished();
     }
+    void tlsFailure() {
+        setError(SslHandshakeFailedError, "private diagnostic https://test.invalid/?signature=secret");
+        setFinished(true);
+        emit finished();
+    }
     void appendChunk(const QByteArray &bytes) {
         if (isFinished()) return;
         m_data += bytes;
@@ -833,6 +838,51 @@ private slots:
         QVERIFY(backend.currentVideoStreamUrl().isEmpty());
         QVERIFY(!backend.refreshFailedStart());
         QCOMPARE(network.requests.size(), 5);
+    }
+
+    void secureConnectionFailureAndRetry() {
+        QTemporaryDir dir;
+        PlayerNetwork network;
+        Backend backend(nullptr, dir.filePath("history.json"), &network, true);
+        const QString secure = "Can't connect securely to YouTube. Check your network.";
+        backend.searchYouTube("test");
+        network.requests.last()->tlsFailure();
+        QCOMPARE(backend.searchError(), secure);
+        QVERIFY(backend.searchRetryable());
+        backend.retrySearch();
+        network.requests.last()->deliver("{\"videoRenderer\":{\"videoId\":\"abcdefghijk\"}}");
+        QVERIFY(backend.searchError().isEmpty());
+        QCOMPARE(backend.results().size(), 1);
+
+        const auto retry = [&] {
+            backend.retryCurrentVideo();
+            network.requests.last()->deliver("[\"Cg0000000000000000000000000000\"]");
+        };
+        backend.playVideo("abcdefghijk", "Movie");
+        network.requests.last()->deliver("[\"Cg0000000000000000000000000000\"]");
+        network.requests.last()->tlsFailure();
+        QCOMPARE(backend.streamError(), secure);
+        QVERIFY(!backend.resolvingStream());
+        retry();
+        network.requests.last()->httpError(403);
+        QCOMPARE(backend.streamError(), "Could not connect to YouTube (403)");
+        retry();
+        network.requests.last()->deliver({});
+        QCOMPARE(backend.streamError(), "Could not parse video stream");
+        retry();
+        network.requests.last()->deliver("{\"playabilityStatus\":{\"status\":\"OK\"},\"streamingData\":{"
+            "\"hlsManifestUrl\":\"https://test.invalid/master.m3u8\"}}");
+        QCOMPARE(network.requests.last()->url().path(), "/master.m3u8");
+        network.requests.last()->tlsFailure();
+        QCOMPARE(backend.streamError(), "Can't connect securely to the video server. Check your network.");
+        retry();
+        network.requests.last()->deliver("{\"playabilityStatus\":{\"status\":\"OK\"},\"streamingData\":{"
+            "\"formats\":[{\"height\":360,\"url\":\"https://test.invalid/low\"}],"
+            "\"hlsManifestUrl\":\"https://test.invalid/master.m3u8\"}}");
+        QCOMPARE(network.requests.last()->url().path(), "/master.m3u8");
+        network.requests.last()->tlsFailure();
+        QCOMPARE(backend.currentQuality(), 360);
+        QVERIFY(backend.streamError().isEmpty());
     }
 
     void manifestRefusalsDoNotFallBackToDirectMedia() {

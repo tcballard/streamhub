@@ -552,6 +552,8 @@ void Backend::finishSearch(QNetworkReply *reply) {
         const bool malformed = tooLarge || (error == QNetworkReply::NoError && !QJsonDocument::fromJson(bytes).isObject());
         m_searchRetryable = error != QNetworkReply::NoError || malformed;
         if (malformed) m_searchError = tr("Could not read search results");
+        else if (status < 400 && error == QNetworkReply::SslHandshakeFailedError)
+            m_searchError = tr("Can't connect securely to YouTube. Check your network.");
         else if (error == QNetworkReply::TimeoutError || error == QNetworkReply::OperationCanceledError)
             m_searchError = tr("YouTube timed out");
         else if (error != QNetworkReply::NoError)
@@ -834,7 +836,12 @@ void Backend::fetchHlsManifest(const QString &url, const QString &videoId,
                 m_preferredQuality == 0 && (device::tv() || device::smallArm()));
             if (!direct.videoUrl.isEmpty()) { acceptStream(direct); return; }
             forgetPlayer(videoId);
-            failStream(tooLarge ? tr("Could not parse video stream") : tr("Could not load video stream (%1)").arg(netErr));
+            if (tooLarge || (status < 400 && error == QNetworkReply::NoError))
+                failStream(tr("Could not parse video stream"));
+            else if (status < 400 && error == QNetworkReply::SslHandshakeFailedError)
+                failStream(tr("Can't connect securely to the video server. Check your network."));
+            else
+                failStream(tr("Could not load video stream (%1)").arg(netErr));
             return;
         }
         // Resolve relative tracks against the final URL after HTTP redirects.
@@ -1024,8 +1031,8 @@ void Backend::fetchPlayerForVideo(const QString &url, const QString &videoId) {
         const QByteArray body = metadataBody(reply);
         const bool tooLarge = reply->property(oversized).toBool();
         // A transport error string can contain a signed media URL.
-        const QString netErr = QString::number(reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt() >= 400
-            ? reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt() : int(reply->error()));
+        const int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+        const auto error = reply->error();
         reply->deleteLater();
 
         if (!m_playing || m_currentUrl != url)
@@ -1035,7 +1042,12 @@ void Backend::fetchPlayerForVideo(const QString &url, const QString &videoId) {
             applyResolvedPlayerJson(url, videoId, body);
             return;
         }
-        failStream(tooLarge ? tr("Could not parse video stream") : tr("Could not connect to YouTube (%1)").arg(netErr));
+        if (tooLarge || (status < 400 && error == QNetworkReply::NoError))
+            failStream(tr("Could not parse video stream"));
+        else if (status < 400 && error == QNetworkReply::SslHandshakeFailedError)
+            failStream(tr("Can't connect securely to YouTube. Check your network."));
+        else
+            failStream(tr("Could not connect to YouTube (%1)").arg(status >= 400 ? status : int(error)));
     });
 }
 

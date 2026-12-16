@@ -35,6 +35,11 @@ public:
         setFinished(true);
         emit finished();
     }
+    void tlsFailure() {
+        setError(SslHandshakeFailedError, "private fixture detail");
+        setFinished(true);
+        emit finished();
+    }
     void succeed(QByteArray data = "{\"contents\":[{\"videoRenderer\":{\"videoId\":\"abcdefghijk\",\"title\":{\"simpleText\":\"Recovered\"}}}]}") {
         bytes.setData(data);
         bytes.open(ReadOnly);
@@ -1220,6 +1225,45 @@ private slots:
         QVERIFY(!address->property("visible").toBool());
         QVERIFY(!name->property("visible").toBool());
         QVERIFY(!backend.searchActive());
+    }
+    void desktopConnectionRecovery() {
+        Translator translator(dir.filePath("language"));
+        Theme theme(dir.path());
+        Offline offline;
+        QTemporaryDir profile;
+        QVERIFY(profile.isValid());
+        Backend backend(nullptr, profile.filePath("history.json"), &offline);
+        QQmlApplicationEngine engine;
+        load(engine, backend, theme, translator, false);
+        backend.loadCategory("Trending");
+        QVERIFY(offline.last);
+        offline.last->tlsFailure();
+        QCOMPARE(backend.searchError(), "Can't connect securely to YouTube. Check your network.");
+        QVERIFY(backend.searchRetryable());
+        shot("desktop-tls");
+        press(Qt::Key_Return);
+        QVERIFY(backend.searching());
+        QCOMPARE(offline.searchRequests, 2);
+        offline.last->succeed();
+        QCOMPARE(backend.results().size(), 1);
+        QVERIFY(backend.searchError().isEmpty());
+        QCOMPARE(zone(), "grid");
+        backend.playVideo("abcdefghijk", "Fixture");
+        QVERIFY(offline.last);
+        offline.last->succeed("[\"Cg0000000000000000000000000000\"]");
+        QCOMPARE(offline.playerRequests, 1);
+        offline.last->tlsFailure();
+        QCOMPARE(backend.streamError(), "Can't connect securely to YouTube. Check your network.");
+        shot("desktop-playback-tls");
+        press(Qt::Key_Return);
+        QVERIFY(backend.resolvingStream());
+        QVERIFY(backend.streamError().isEmpty());
+        offline.last->succeed("[\"Cg0000000000000000000000000000\"]");
+        QCOMPARE(offline.playerRequests, 2);
+        offline.last->tlsFailure();
+        press(Qt::Key_Escape);
+        QTRY_VERIFY(!backend.playing());
+        QCOMPARE(backend.results().size(), 1);
     }
     void searchAndRecovery() {
         Translator translator(dir.filePath("language"));
