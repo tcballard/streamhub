@@ -1138,6 +1138,38 @@ private slots:
         }
     }
 
+    void expiredQualityRefreshesBeforeReplacement() {
+        const auto expiry = QByteArray::number(QDateTime::currentSecsSinceEpoch() - 60);
+        for (const bool hls : {false, true}) {
+            QTemporaryDir dir;
+            PlayerNetwork network;
+            Backend backend(nullptr, dir.filePath("history.json"), &network);
+            backend.setSponsorBlockEnabled(false);
+            QSignalSpy ready(&backend, &Backend::streamReady);
+            backend.playVideo("abcdefghijk", "Movie");
+            network.requests.last()->deliver(R"(["Cg0000000000000000000000000000"])");
+            const QByteArray tracks = hls ? QByteArray("\"hlsManifestUrl\":\"https://test.invalid/master.m3u8\"")
+                : "\"formats\":[{\"height\":720,\"url\":\"https://test.invalid/high\"},"
+                  "{\"height\":360,\"url\":\"https://test.invalid/low?expire=" + expiry + "\"}]";
+            network.requests.last()->deliver("{\"playabilityStatus\":{\"status\":\"OK\"},"
+                "\"streamingData\":{\"expiresInSeconds\":3600," + tracks + "}}");
+            if (hls)
+                network.requests.last()->deliver("#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1000000,RESOLUTION=1280x720\nhigh\n"
+                    "#EXT-X-STREAM-INF:BANDWIDTH=400000,RESOLUTION=640x360\nlow?expire=" + expiry + "\n");
+            QCOMPARE(backend.currentQuality(), 720);
+            const auto count = network.requests.size();
+            backend.setPreferredQuality(360, 15);
+            QCOMPARE(ready.size(), 1);
+            QCOMPARE(network.requests.size(), count + 1);
+            QVERIFY(network.requests.last()->url().path().endsWith("/player"));
+            network.requests.last()->deliver("{\"playabilityStatus\":{\"status\":\"OK\"},\"streamingData\":{"
+                "\"expiresInSeconds\":12,\"formats\":[{\"height\":360,\"url\":\"https://test.invalid/fresh\"}]}}");
+            QCOMPARE(ready.size(), 2);
+            QCOMPARE(backend.currentVideoStreamUrl(), "https://test.invalid/fresh");
+            QCOMPARE(backend.currentResumePosition(), 15.);
+        }
+    }
+
     void playReusesVisitorAndResolvesRelativeHlsTracks() {
         QTemporaryDir dir;
         PlayerNetwork network;

@@ -705,7 +705,7 @@ bool Backend::repeatsFailedStart(const ResolvedStream &stream) const {
         && stream.audioUrl == m_failedStart.audio;
 }
 
-void Backend::applyResolvedHls(const QString &videoId) {
+void Backend::applyResolvedHls(const QString &videoId, bool cached) {
     const auto manifest = m_hlsCache.value(videoId);
     const int targetH = m_preferredQuality > 0 ? m_preferredQuality : m_maxHeight;
     auto stream = InnerTube::parseHlsManifest(manifest.body, targetH, manifest.captions, manifest.base,
@@ -731,7 +731,7 @@ void Backend::applyResolvedHls(const QString &videoId) {
         failStream(stream.error.isEmpty() ? tr("Could not parse video stream") : stream.error);
         return;
     }
-    acceptStream(stream);
+    acceptStream(stream, cached);
 }
 
 void Backend::failStream(const QString &error, bool refused) {
@@ -750,7 +750,7 @@ void Backend::failStream(const QString &error, bool refused) {
     setStatus(error);
 }
 
-void Backend::acceptStream(ResolvedStream stream) {
+void Backend::acceptStream(ResolvedStream stream, bool cached) {
     // A fresh response can repeat the exact signed pair that failed to open.
     // On Auto, prefer a lower advertised rendition within this same attempt.
     // Keep the original retry for a transient failure on a single-source clip.
@@ -772,8 +772,16 @@ void Backend::acceptStream(ResolvedStream stream) {
         failStream(tr("Quality change failed"));
         return;
     }
-    auto player = m_playerJsonCache.find(InnerTube::extractVideoId(m_currentUrl));
+    const auto videoId = InnerTube::extractVideoId(m_currentUrl);
+    auto player = m_playerJsonCache.find(videoId);
     if (player != m_playerJsonCache.end()) player->limitReuse(stream);
+    // A previously unselected quality may expire before the playing one.
+    // Refresh a cache hit before replacing the picture. A newly issued
+    // short-lived link can be used once and cannot trigger another fetch.
+    if (cached && !reusablePlayer(videoId)) {
+        resolveCurrentVideoStream(m_currentUrl);
+        return;
+    }
     QVariantList qualities;
     for (int h : stream.availableHeights)
         qualities.append(h);
@@ -848,7 +856,7 @@ void Backend::fetchHlsManifest(const QString &url, const QString &videoId,
             const auto direct = InnerTube::parsePlayerJson(m_playerJsonCache.value(videoId).json,
                 m_preferredQuality > 0 ? m_preferredQuality : m_maxHeight,
                 m_preferredQuality == 0 && (device::tv() || device::smallArm()));
-            if (!direct.videoUrl.isEmpty()) { acceptStream(direct); return; }
+            if (!direct.videoUrl.isEmpty()) { acceptStream(direct, false); return; }
             forgetPlayer(videoId);
             if (tooLarge || (status < 400 && error == QNetworkReply::NoError))
                 failStream(tr("Could not parse video stream"));
@@ -860,7 +868,7 @@ void Backend::fetchHlsManifest(const QString &url, const QString &videoId,
         }
         // Resolve relative tracks against the final URL after HTTP redirects.
         m_hlsCache.insert(videoId, Manifest{body, base, captionUrl});
-        applyResolvedHls(videoId);
+        applyResolvedHls(videoId, false);
     });
 }
 
@@ -873,7 +881,8 @@ void Backend::applyResolvedPlayerJson(const QString &url, const QString &videoId
         return;
     }
 
-    if (!m_playerJsonCache.contains(videoId))
+    const bool cached = m_playerJsonCache.contains(videoId);
+    if (!cached)
         rememberPlayer(videoId, json, stream.expiresInSeconds);
     // Prefer single-variant HLS playlist parsing so libmpv opens 1 video + 1 audio
     // stream immediately instead of probing all 30+ master HLS variants.
@@ -884,7 +893,7 @@ void Backend::applyResolvedPlayerJson(const QString &url, const QString &videoId
         return;
     }
 
-    acceptStream(stream);
+    acceptStream(stream, cached);
 }
 
 void Backend::fetchSponsorSegments(const QString &videoId) {
@@ -962,7 +971,7 @@ void Backend::setPreferredQuality(int height, double currentPosition) {
             if (!reusablePlayer(videoId)) {
                 resolveCurrentVideoStream(m_currentUrl);
             } else if (m_hlsCache.contains(videoId)) {
-                applyResolvedHls(videoId);
+                applyResolvedHls(videoId, true);
             } else {
                 applyResolvedPlayerJson(m_currentUrl, videoId, m_playerJsonCache.value(videoId).json);
             }
@@ -1118,7 +1127,7 @@ void Backend::resolveCurrentVideoStream(const QString &url) {
 
     // Reuse a completed manifest for a recently selected video.
     if (reusablePlayer(videoId)) {
-        if (m_hlsCache.contains(videoId)) applyResolvedHls(videoId);
+        if (m_hlsCache.contains(videoId)) applyResolvedHls(videoId, true);
         else applyResolvedPlayerJson(url, videoId, m_playerJsonCache.value(videoId).json);
         return;
     }

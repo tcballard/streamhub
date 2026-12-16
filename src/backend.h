@@ -238,9 +238,9 @@ private:
     void fetchHlsManifest(const QString &url, const QString &videoId,
                           const QString &hlsUrl, const QString &captionUrl);
     void applyResolvedPlayerJson(const QString &url, const QString &videoId, const QByteArray &json);
-    void applyResolvedHls(const QString &videoId);
+    void applyResolvedHls(const QString &videoId, bool cached);
     bool repeatsFailedStart(const ResolvedStream &stream) const;
-    void acceptStream(ResolvedStream stream);
+    void acceptStream(ResolvedStream stream, bool cached);
     void failStream(const QString &error, bool refused = false);
     void rememberPlayer(const QString &id, const QByteArray &body, int expiresInSeconds);
     bool reusablePlayer(const QString &id);
