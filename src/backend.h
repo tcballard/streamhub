@@ -40,6 +40,8 @@ class Backend : public QObject {
     Q_PROPERTY(bool benchmarkMode READ benchmarkMode CONSTANT)
     Q_PROPERTY(bool playing READ playing NOTIFY playingChanged)
     Q_PROPERTY(QString currentUrl READ currentUrl NOTIFY currentVideoChanged)
+    Q_PROPERTY(bool youtubeVideo READ youtubeVideo NOTIFY currentVideoChanged)
+    Q_PROPERTY(bool watchInBrowser READ watchInBrowser NOTIFY tvModeChanged)
     Q_PROPERTY(QString currentVideoStreamUrl READ currentVideoStreamUrl NOTIFY streamReady)
     Q_PROPERTY(QString currentAudioStreamUrl READ currentAudioStreamUrl NOTIFY streamReady)
     Q_PROPERTY(QString currentCaptionUrl READ currentCaptionUrl NOTIFY streamReady)
@@ -102,6 +104,8 @@ public:
     uint playbackControls() const;
     bool playing() const { return m_playing; }
     QString currentUrl() const { return m_currentUrl; }
+    bool youtubeVideo() const;
+    bool watchInBrowser() const;
     QString currentVideoStreamUrl() const { return m_currentVideoStreamUrl; }
     QString currentAudioStreamUrl() const { return m_currentAudioStreamUrl; }
     QString currentCaptionUrl() const { return m_currentCaptionUrl; }
@@ -166,6 +170,8 @@ public:
     Q_INVOKABLE void clearResults();
     Q_INVOKABLE void launchNetflix();
     Q_INVOKABLE void launchYouTubeWeb();
+    Q_INVOKABLE bool hasWebPlayer() const;
+    Q_INVOKABLE void openWatchPage();
     Q_INVOKABLE void setTvMode(bool on);
     Q_INVOKABLE void refreshControlCenter();
     Q_INVOKABLE void setAudioSink(const QString &sinkName);
@@ -245,7 +251,8 @@ private:
     void setResolvingStream(bool resolving);
     void fetchSponsorSegments(const QString &videoId);
     const YouTubeAuth &ensureYouTubeAuth();
-    void launchWebApp(const QString &id, const QString &url, bool dedicated = false);
+    enum class WebLaunch { Standard, Dedicated, WatchPage };
+    void launchWebApp(const QString &id, const QString &url, WebLaunch mode = WebLaunch::Standard);
     bool detectSiriRemote() const;
     void loadHistory();
     void saveHistory();

@@ -6,6 +6,7 @@
 #include <cstdio>
 #include <QDBusConnection>
 #include <QDataStream>
+#include <QDesktopServices>
 #include "mpvitem.h"
 #include "playbackmemory.h"
 #include "theme.h"
@@ -89,6 +90,15 @@ public:
 class FixtureArtwork final : public QQmlNetworkAccessManagerFactory {
 public:
     QNetworkAccessManager *create(QObject *parent) override { return new Artwork(parent); }
+};
+
+class WatchHandler final : public QObject {
+    Q_OBJECT
+public:
+    WatchHandler() { QDesktopServices::setUrlHandler("https", this, "receive"); }
+    ~WatchHandler() override { QDesktopServices::unsetUrlHandler("https"); }
+    QList<QUrl> opened;
+    Q_INVOKABLE void receive(const QUrl &url) { opened.append(url); }
 };
 
 class TvUi final : public QObject {
@@ -1289,12 +1299,67 @@ private slots:
             QVERIFY(window->property("secondaryAction").toBool());
             QVERIFY(window->property("playbackFailed").toBool());
             if (stage == 1) shot("player-refusal");
+            QVERIFY(!window->property("watchFocused").toBool());
+            press(Qt::Key_Down);
+            QCOMPARE(window->property("watchFocused").toBool(), backend.hasWebPlayer());
+            if (stage == 1 && backend.hasWebPlayer()) shot("player-watch-action");
+            press(Qt::Key_Up);
+            QVERIFY(!window->property("watchFocused").toBool());
+            QVERIFY(window->property("secondaryAction").toBool());
             press(Qt::Key_Return);
             QTRY_VERIFY(!backend.playing());
             QCOMPARE(offline.playerRequests, before + (stage ? 1 : 0));
             QCOMPARE(selected(), 2);
             QCOMPARE(zone(), "grid");
         }
+    }
+    void desktopWatchPage() {
+        WatchHandler handler;
+        Translator translator(dir.filePath("language"));
+        Theme theme(dir.path());
+        Offline offline;
+        QTemporaryDir profile;
+        QVERIFY(profile.isValid());
+        Backend backend(nullptr, profile.filePath("history.json"), &offline);
+        backend.setYoutubeMode(true);
+        QQmlApplicationEngine engine;
+        load(engine, backend, theme, translator, false);
+        QVERIFY(backend.watchInBrowser());
+        const QUrl canonical("https://www.youtube.com/watch?v=abcdefghijk");
+        for (const auto &size : {QSize(1366, 768), QSize(390, 844), QSize(280, 240)}) {
+            window->resize(size);
+            QTRY_COMPARE(window->size(), size);
+            const auto before = handler.opened.size();
+            backend.playVideo("https://youtu.be/abcdefghijk?x=private-check#other", "Test");
+            if (offline.last->url().path() == "/sw.js_data")
+                offline.last->succeed(R"(["Cg0000000000000000000000000000"])");
+            offline.last->refused(403);
+            QTRY_VERIFY(window->property("watchAvailable").toBool());
+            QVERIFY(!window->property("watchFocused").toBool());
+            const auto requests = offline.playerRequests;
+            auto *action = window->findChild<QQuickItem *>("watchPageAction");
+            QTRY_VERIFY(action && action->isVisible());
+            const auto bounds = [&] { return action->mapRectToScene(action->boundingRect()); };
+            QTRY_VERIFY(action->width() > 100 && window->contentItem()->boundingRect().contains(bounds()));
+            QCOMPARE(handler.opened.size(), before);
+            press(Qt::Key_Down);
+            QVERIFY(window->property("watchFocused").toBool());
+            shot(QString("watch-page-%1").arg(size.width()));
+            if (size.width() == 1366) press(Qt::Key_Return);
+            else QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, bounds().center().toPoint());
+            QTRY_VERIFY(!backend.playing());
+            QCOMPARE(handler.opened.size(), before + 1);
+            QCOMPARE(handler.opened.last(), canonical);
+            QCOMPARE(offline.playerRequests, requests);
+            backend.openWatchPage();
+            QCOMPARE(handler.opened.size(), before + 1);
+        }
+        backend.playVideo("file:///fixture.mp4", "Local");
+        QVERIFY(!backend.youtubeVideo());
+        backend.openWatchPage();
+        QVERIFY(backend.playing());
+        QCOMPARE(handler.opened.size(), 3);
+        backend.stopPlayback();
     }
     void desktopConnectionRecovery() {
         Translator translator(dir.filePath("language"));

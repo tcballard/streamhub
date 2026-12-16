@@ -1650,12 +1650,45 @@ void Backend::clearResults() {
     setStatus(tr("Press / to search YouTube or pick an app below"));
 }
 
-void Backend::launchWebApp(const QString &id, const QString &url, bool dedicated) {
+bool Backend::youtubeVideo() const {
+    return !InnerTube::extractVideoId(m_currentUrl).isEmpty();
+}
+
+bool Backend::watchInBrowser() const {
+    return !m_tvMode && m_formFactor != "phone" && m_formFactor != "tablet";
+}
+
+bool Backend::hasWebPlayer() const {
+    const QFileInfo player(QCoreApplication::applicationDirPath() + "/streamhub-wpe");
+    return player.isFile() && player.isExecutable();
+}
+
+void Backend::openWatchPage() {
+    // A deliberate viewer action only. Never pass a signed track, cookies,
+    // the incoming query string or an arbitrary URL to another application.
+    const auto video = InnerTube::extractVideoId(m_currentUrl);
+    if (!m_playing || video.isEmpty()) return;
+    const auto url = QStringLiteral("https://www.youtube.com/watch?v=") + video;
+    if (watchInBrowser()) {
+        if (QDesktopServices::openUrl(QUrl(url))) stopPlayback();
+        else emit webNotice(tr("Could not open the browser."));
+    } else {
+        launchWebApp("youtube", url, WebLaunch::WatchPage);
+    }
+}
+
+void Backend::launchWebApp(const QString &id, const QString &url, WebLaunch mode) {
     // 1. Prefer lightweight native Wayland WPE WebKit (~180 MB RAM, zero browser chrome,
     //    ideal for 2 GB aarch64 devices like Apple TV HD / iPad mini 4).
     QString wpe = QCoreApplication::applicationDirPath() + "/streamhub-wpe";
-    if (!QFileInfo::exists(wpe) || !QFileInfo(wpe).isExecutable())
+    const bool dedicated = mode == WebLaunch::Dedicated;
+    if (!hasWebPlayer()) {
+        if (mode != WebLaunch::Standard) {
+            emit webNotice(tr("Install the matching StreamHub launcher and player first."));
+            return;
+        }
         wpe = QStandardPaths::findExecutable("streamhub-wpe");
+    }
     if (!wpe.isEmpty()) {
         const QUrl target(url);
         if (!target.isValid() || target.host().isEmpty()
@@ -1680,16 +1713,19 @@ void Backend::launchWebApp(const QString &id, const QString &url, bool dedicated
         // Track the endpoint even for ID-based launches so reusing an ID
         // after editing its address cannot reactivate the previous page.
         // Dedicated WPE never receives this value through argv or stdin.
-        m_wpe.open(wpe, args, target.toEncoded(), [this](bool failed) {
+        m_wpe.open(wpe, args, target.toEncoded(), [this, mode](bool failed) {
             m_externalServiceId.clear();
-            emit webNotice(failed ? tr("The web player stopped. Select the service to retry.") : QString());
+            if (!failed) emit webNotice({});
+            else if (mode == WebLaunch::WatchPage)
+                emit webNotice(tr("Could not open YouTube. Select the video to try again."));
+            else emit webNotice(tr("The web player stopped. Select the service to retry."));
         });
         return;
     }
 
     // Custom addresses are private. External browser fallbacks would
     // expose the whole URL through their process command line.
-    if (id.startsWith("custom-") || dedicated) {
+    if (id.startsWith("custom-")) {
         emit webNotice(tr("Install the matching StreamHub launcher and player first."));
         return;
     }
@@ -2153,12 +2189,12 @@ void Backend::openService(const QString &id) {
         // selection. Hub-only services keep their previous browser sessions.
         const bool dedicated = !m_benchmark && m_launchers.visible({svc}).contains(id);
         if (dedicated) {
-            if (!QFileInfo(QCoreApplication::applicationDirPath() + "/streamhub-wpe").isExecutable()) {
+            if (!hasWebPlayer()) {
                 emit webNotice(tr("Install the matching StreamHub launcher and player first."));
                 return;
             }
             if (!m_activeWebUrl.isEmpty()) closeWebService();
-            launchWebApp(id, url, true);
+            launchWebApp(id, url, WebLaunch::Dedicated);
         } else if (m_webEngineAvailable) {
             if (m_playing)
                 stopPlayback();

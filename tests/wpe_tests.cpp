@@ -51,9 +51,13 @@ int browserStub(const QStringList &args) {
     if (!custom && !dedicated && args.mid(1) != QStringList{"--fullscreen", "--title", "StreamHub — YouTube", "--url-stdin"})
         return 20;
     QFile input, ledger("browser-pids");
-    if (!input.open(stdin, QIODevice::ReadOnly) || (!dedicated && input.readLine() !=
-        (custom ? "https://test.invalid/fixture\n" : "https://www.youtube.com\n")))
-        return 21;
+    if (!input.open(stdin, QIODevice::ReadOnly)) return 21;
+    if (!dedicated) {
+        const auto address = input.readLine();
+        if (!custom && address == "https://www.youtube.com/watch?v=abcdefghijk\n") {
+            if (!QFile("watch").open(QIODevice::WriteOnly)) return 25;
+        } else if (address != (custom ? "https://test.invalid/fixture\n" : "https://www.youtube.com\n")) return 21;
+    }
     if (!ledger.open(QIODevice::Append)) return 22;
     if (dedicated && !QFile("dedicated").open(QIODevice::WriteOnly)) return 23;
     ledger.write(QByteArray::number(QCoreApplication::applicationPid()) + "\n");
@@ -209,7 +213,12 @@ private slots:
         }
         // Fail closed if the test stand-in is missing.
         QCOMPARE(QFileInfo(QCoreApplication::applicationDirPath() + "/streamhub-wpe").canonicalFilePath(), self);
-        Backend backend(nullptr, QDir::current().filePath("history.json"));
+        struct Offline : QNetworkAccessManager {
+            QNetworkReply *createRequest(Operation, const QNetworkRequest &, QIODevice *) override {
+                return QNetworkAccessManager::createRequest(GetOperation, QNetworkRequest(QUrl("data:,fixture")));
+            }
+        } offline;
+        Backend backend(nullptr, QDir::current().filePath("history.json"), &offline);
         backend.setTvMode(true);
         QSignalSpy notices(&backend, &Backend::webNotice);
         auto launched = [] { return readFile("browser-pids").count('\n'); };
@@ -304,6 +313,23 @@ private slots:
         QVERIFY(backend.activeWebUrl().isEmpty());
         backend.closeWebService();
         QTRY_VERIFY(!QFileInfo::exists(lastPid()));
+
+        backend.playVideo("https://www.youtube.com/watch?v=abcdefghijk&x=private-check", "Clip");
+        QVERIFY(!backend.watchInBrowser());
+        QVERIFY(!QFileInfo::exists("watch"));
+        backend.openWatchPage();
+        QVERIFY(!backend.playing());
+        QTRY_COMPARE(launched(), 9);
+        QVERIFY(QFileInfo::exists("watch"));
+        backend.closeWebService();
+        QTRY_VERIFY(!QFileInfo::exists(lastPid()));
+        QVERIFY(QFile::remove("streamhub-wpe"));
+        QVERIFY(!backend.hasWebPlayer());
+        backend.playVideo("abcdefghijk", "Clip");
+        backend.openWatchPage();
+        QVERIFY(backend.playing());
+        QCOMPARE(launched(), 9);
+        backend.stopPlayback();
     }
 
     void documentStart() {
@@ -442,6 +468,8 @@ private slots:
         QCOMPARE(eval("press('ArrowDown')").toInt(), 2);
         QCOMPARE(eval("press('ArrowRight')").toInt(), 1);
         QVERIFY(eval("buttons.filter(b=>b.ring).length===1 && buttons[1].ring").toBool());
+        QCOMPARE(eval("press('ArrowDown')").toInt(), 1);
+        QVERIFY(eval("buttons[1].ring").toBool());
         QCOMPARE(eval("press('ArrowRight','keyup')").toInt(), 1);
         QCOMPARE(eval("press('ArrowRight'); press('ArrowRight')").toInt(), 3);
         QCOMPARE(eval("press('ArrowLeft')").toInt(), 1);

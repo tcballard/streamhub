@@ -192,7 +192,8 @@ def run(env):
         cases = ['providerLayouts', 'thumbnailRecovery', 'providerSearchSwitch', 'mirroredShelf',
                  'appManagerLayouts', 'sidebarNavigation', 'appManagerDirectional', 'appManagerRoundTrip',
                  'browse', 'customServiceRoundTrip',
-                 'shelf', 'searchAndRecovery', 'browseDoesNotRequestPlayback', 'refusalFocusAndReturn', 'desktopConnectionRecovery',
+                 'shelf', 'searchAndRecovery', 'browseDoesNotRequestPlayback', 'refusalFocusAndReturn',
+                 'desktopConnectionRecovery', 'desktopWatchPage',
                  'historyProtection', 'historyFocus', 'navigationTiming']
         if args.check == 'playback':
             cases = ['touchPlayback', 'playback', 'captionsAndResume', 'queuedPlaybackReplacement',

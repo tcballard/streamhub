@@ -46,8 +46,8 @@ constexpr const char *kTvVisibleFocus = R"JS(
     event.stopImmediatePropagation();
     // Keep normal spatial navigation to the language and policy links.
     if (event.type === 'keyup') return;
-    clearRing();
     if (dialog.contains(active) && active.matches('button,a[href]') && (index < 0 || !delta)) return;
+    clearRing();
     const first = getComputedStyle(dialog).direction === 'rtl' ? row.length - 1 : 0;
     const next = row[index < 0 ? first : Math.max(0, Math.min(index + delta, row.length - 1))];
     next.focus({focusVisible:true, preventScroll:true});

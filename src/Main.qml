@@ -110,9 +110,16 @@ ApplicationWindow {
     property bool resumeApplied: false
     readonly property bool playbackFailed: backend.streamError.length > 0 || playerErrorText.length > 0
     property bool secondaryAction: false
-    onPlaybackFailedChanged: if (playbackFailed) {
-        secondaryAction = backend.streamRefused
-        transport.dismiss()
+    readonly property bool watchAvailable: playbackFailed && backend.youtubeVideo &&
+                                           (backend.watchInBrowser || backend.hasWebPlayer())
+    property bool watchFocused: false
+    onWatchAvailableChanged: if (!watchAvailable) watchFocused = false
+    onPlaybackFailedChanged: {
+        watchFocused = false
+        if (playbackFailed) {
+            secondaryAction = backend.streamRefused
+            transport.dismiss()
+        }
     }
     property var upNextVideo: null
     property int upNextCountdown: 0
@@ -179,6 +186,8 @@ ApplicationWindow {
             if (win.hasResults && win.focusZone === "hero" && index < 0) win.focusZone = "grid"
         }
         function onCurrentVideoChanged() {
+            win.playerErrorText = ""
+            win.watchFocused = false
             win.hudText = ""
             hudTimer.stop()
             win.muted = !!playerLoader.item && playerLoader.item.volume === 0
@@ -403,6 +412,7 @@ ApplicationWindow {
 
     function confirmPlayback() {
         if (playbackFailed || upNextVideo) {
+            if (watchAvailable && watchFocused) { backend.openWatchPage(); return }
             if (secondaryAction) { stopAndSave(); return }
             if (playbackFailed) {
                 playerErrorText = ""
@@ -552,6 +562,7 @@ ApplicationWindow {
             if (win.standalone && !backend.playing) { browseRoot.item.move(Qt.Key_Left); return }
             if (backend.playing) {
                 if (win.playbackFailed || win.upNextVideo) {
+                    win.watchFocused = false
                     win.secondaryAction = false
                     if (win.upNextVideo) upNextTimer.stop()
                 } else win.seekBy(-5)
@@ -590,6 +601,7 @@ ApplicationWindow {
             if (win.standalone && !backend.playing) { browseRoot.item.move(Qt.Key_Right); return }
             if (backend.playing) {
                 if (win.playbackFailed || win.upNextVideo) {
+                    win.watchFocused = false
                     win.secondaryAction = true
                     if (win.upNextVideo) upNextTimer.stop()
                 } else win.seekBy(5)
@@ -616,7 +628,7 @@ ApplicationWindow {
             win.dpadUsed()
             if (win.standalone && !backend.playing) { browseRoot.item.move(Qt.Key_Up); return }
             if (backend.playing) {
-                if (win.playbackFailed || win.upNextVideo) return
+                if (win.playbackFailed || win.upNextVideo) { win.watchFocused = false; return }
                 win.adjustVolume(5)
                 return
             }
@@ -647,7 +659,7 @@ ApplicationWindow {
             win.dpadUsed()
             if (win.standalone && !backend.playing) { browseRoot.item.move(Qt.Key_Down); return }
             if (backend.playing) {
-                if (win.playbackFailed || win.upNextVideo) return
+                if (win.playbackFailed || win.upNextVideo) { win.watchFocused = win.watchAvailable; return }
                 if (backend.tvMode) transport.open()
                 else win.adjustVolume(-5)
                 return
@@ -939,11 +951,14 @@ ApplicationWindow {
 
         // Center error card (shown if YouTube resolution or mpv fails)
         Rectangle {
+            id: errCard
+            readonly property bool tight: win.width < 360 || win.height < 300
+            readonly property int inset: tight ? 12 : 20
             readonly property string errText: backend.streamError.length > 0 ? backend.streamError : win.playerErrorText
             anchors.centerIn: parent
             visible: errText.length > 0
-            width: Math.min(460, parent.width - 48)
-            implicitHeight: errCol.implicitHeight + 40
+            width: Math.min(460, parent.width - (tight ? 24 : 48))
+            implicitHeight: errCol.implicitHeight + inset * 2
             radius: backend.tvMode ? 0 : 16
             color: "#E612121A"
             border.width: 1
@@ -953,8 +968,8 @@ ApplicationWindow {
             ColumnLayout {
                 id: errCol
                 anchors.fill: parent
-                anchors.margins: 20
-                spacing: 14
+                anchors.margins: errCard.inset
+                spacing: errCard.tight ? 8 : 12
 
                 Label {
                     text: qsTr("Playback error")
@@ -969,26 +984,29 @@ ApplicationWindow {
                     color: "#CCCCCC"
                     font.pixelSize: backend.tvMode ? 17 : 13
                     wrapMode: Text.Wrap
-                    maximumLineCount: Math.max(2, Math.floor((win.height - 170) / 20))
+                    maximumLineCount: Math.max(2, Math.floor((win.height - (win.watchAvailable ? 220 : 170)) / 22))
                     elide: Text.ElideRight
                     Layout.fillWidth: true
                 }
 
                 RowLayout {
                     spacing: 10
+                    Layout.fillWidth: true
                     Layout.topMargin: 4
 
                     Rectangle {
-                        implicitWidth: retryLbl.implicitWidth + 28
+                        readonly property bool chosen: !win.secondaryAction && !win.watchFocused
+                        Layout.fillWidth: true
+                        Layout.preferredWidth: 1
                         implicitHeight: win.touchMode ? 44 : 36
                         radius: backend.tvMode || win.touchMode ? 0 : 18
-                        color: win.secondaryAction ? "#33FFFFFF" : theme.accent
+                        color: chosen ? theme.accent : "#33FFFFFF"
                         scale: backend.tvMode ? 1 : (retryMouse.pressed ? 0.96 : 1.0)
                         Label {
                             id: retryLbl
                             anchors.centerIn: parent
                             text: qsTr("Retry")
-                            color: win.secondaryAction ? "#FFFFFF" : theme.accentForeground
+                            color: parent.chosen ? theme.accentForeground : "#FFFFFF"
                             font.pixelSize: backend.tvMode ? 17 : 13
                             font.weight: Font.DemiBold
                         }
@@ -1004,17 +1022,19 @@ ApplicationWindow {
                     }
 
                     Rectangle {
-                        implicitWidth: errBackLbl.implicitWidth + 24
+                        readonly property bool chosen: win.secondaryAction && !win.watchFocused
+                        Layout.fillWidth: true
+                        Layout.preferredWidth: 1
                         implicitHeight: win.touchMode ? 44 : 36
                         radius: backend.tvMode || win.touchMode ? 0 : 18
-                        color: win.secondaryAction ? theme.accent : errBackMouse.containsMouse ? "#33FFFFFF" : "#1FFFFFFF"
+                        color: chosen ? theme.accent : errBackMouse.containsMouse ? "#33FFFFFF" : "#1FFFFFFF"
                         border.width: 1
                         border.color: "#33FFFFFF"
                         Label {
                             id: errBackLbl
                             anchors.centerIn: parent
                             text: qsTr("Back")
-                            color: win.secondaryAction ? theme.accentForeground : "#FFFFFF"
+                            color: parent.chosen ? theme.accentForeground : "#FFFFFF"
                             font.pixelSize: backend.tvMode ? 17 : 13
                             font.weight: Font.Medium
                         }
@@ -1025,6 +1045,30 @@ ApplicationWindow {
                             cursorShape: Qt.PointingHandCursor
                             onClicked: win.stopAndSave()
                         }
+                    }
+                }
+                Rectangle {
+                    objectName: "watchPageAction"
+                    visible: win.watchAvailable
+                    Layout.fillWidth: true
+                    implicitHeight: win.touchMode ? 44 : 36
+                    radius: backend.tvMode || win.touchMode ? 0 : 18
+                    color: win.watchFocused ? theme.accent : watchMouse.containsMouse ? "#33FFFFFF" : "#1FFFFFFF"
+                    border.width: 1
+                    border.color: "#33FFFFFF"
+                    Label {
+                        anchors.centerIn: parent
+                        text: backend.watchInBrowser ? qsTr("Open in browser") : qsTr("Open on YouTube")
+                        color: win.watchFocused ? theme.accentForeground : "#FFFFFF"
+                        font.pixelSize: backend.tvMode ? 17 : 13
+                        font.weight: Font.Medium
+                    }
+                    MouseArea {
+                        id: watchMouse
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: backend.openWatchPage()
                     }
                 }
             }
