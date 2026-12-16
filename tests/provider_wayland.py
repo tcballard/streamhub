@@ -236,7 +236,9 @@ def test(args, root, cleanup):
             raise
 
     def shot(label):
-        frame = call("grim", "-")
+        # Default zlib compression can spend several seconds on a busy
+        # Full HD video frame. Keep the lossless pixels and the deadline.
+        frame = call("grim", "-l", "1", "-")
         assert frame.startswith(b"\x89PNG")
         if playback:
             assert struct.unpack_from(">II", frame, 16) == tv_size, "unexpected screenshot size"

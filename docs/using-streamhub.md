@@ -48,6 +48,8 @@ The phone, tablet and TV layouts run on compatible Omarchy Linux installations. 
 
 - **“Can't connect securely”** means the app could not establish a secure connection. Older versions displayed **(6)** for this [Qt network error](https://doc.qt.io/qt-6/qnetworkreply.html#NetworkError-enum). Check your clock and whether the provider opens without a certificate warning on the current network. If needed, use a trusted network where the service is permitted. Keep certificate checks enabled. Choose **Retry** or press **Enter** when Retry is highlighted.
 - **“Showing cached videos”** means the category is showing saved results. Thumbnails can remain visible while the network is unavailable. Select the category again to refresh it.
-- **An HTTP refusal or a sign-in prompt** is a separate problem. Check access with the service. Reinstalling the app cannot grant access to a restricted video.
+- **A temporary interruption** during Auto startup can trigger one recovery attempt. Press **Esc** or Menu to cancel. Changing the selected video also cancels the pending attempt.
+- **An HTTP refusal or a sign-in prompt** leaves **Back** highlighted. Press Enter to return to the selected result, or choose **Retry** later. Check access with the service. Reinstalling cannot grant access to a restricted video.
+- **Open in browser** opens the selected video’s official watch page in your default desktop browser. On TV, phone and tablet, **Open on YouTube** uses the bundled web player when installed. Press **Down** on the error card to reach it, then Select. Only the video ID goes into the watch URL. The browser uses its own session, and playback there depends on YouTube. On the XPS, signed-out playback in the embedded site sometimes stopped after about 40 seconds.
 
 See the [provider guide](provider-apps.md) for installation, rollback and testing, and the [XPS validation report](xps-validation.md) for measured performance.

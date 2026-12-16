@@ -193,7 +193,7 @@ QStringList placeholders(const QString &text) {
     return found;
 }
 
-// Every text the sources hand to qsTr() or tr(), and whether a call passes it
+// Text passed to qsTr(), tr() or QCoreApplication::translate(), and whether a call passes it
 // a count. It walks the code a token at a time, so a string never hides a
 // comment or the other way round, C++'s adjacent literals join, and QML's
 // single quotes count. A text that isn't a literal can't be in a catalog.
@@ -249,10 +249,23 @@ QMap<QString, bool> translatables(const QString &folder, QStringList *problems) 
                     ++i;
                 const QString word = code.mid(start, i - start);
                 skipSpace();
-                if ((word != "qsTr" && word != "tr") || i >= code.size() || code[i] != '(')
+                const bool explicitContext = word == "translate" &&
+                    QStringView(code).first(start).endsWith(u"QCoreApplication::");
+                if ((!explicitContext && word != "qsTr" && word != "tr") || i >= code.size() || code[i] != '(')
                     continue;
                 ++i;
                 skipSpace();
+                if (explicitContext) {
+                    QString context;
+                    if (i < code.size() && code[i] == '"') literal(&context);
+                    skipSpace();
+                    if (context.isEmpty() || i >= code.size() || code[i] != ',') {
+                        *problems << info.fileName() + ": missing literal context: " + code.mid(start, 40);
+                        continue;
+                    }
+                    ++i;
+                    skipSpace();
+                }
                 if (i >= code.size() || (code[i] != '"' && code[i] != '\'')) {
                     *problems << info.fileName() + ": not a literal: " + code.mid(start, 40);
                     continue;
