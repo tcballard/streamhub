@@ -334,6 +334,12 @@ private slots:
         QCOMPARE(eval("fullscreen").toInt(), 0);
         eval("video.muted = false; handlers.play({target:video})");
         QCOMPARE(eval("fullscreen").toInt(), 1);
+        for (const auto host : {"www.youtube.com", "youtube.com", "m.youtube.com"}) {
+            eval(QString("location.hostname = '%1'; handlers.play({target:video})").arg(host));
+            QCOMPARE(eval("fullscreen").toInt(), 1);
+        }
+        eval("location.hostname = 'unrelatedyoutube.com'; handlers.play({target:video})");
+        QCOMPARE(eval("fullscreen").toInt(), 2);
         eval("location.hostname = 'unrelatedbbc.co.uk'; style = null; handlers.DOMContentLoaded()");
         QVERIFY(!eval("style.textContent.includes('#orbit-header')").toBool());
     }
@@ -398,6 +404,56 @@ private slots:
             media.played = [];
             press('MediaPlay');
         )JS").toString(), "");
+    }
+
+    void offscreenConsentFocus() {
+        QJSEngine js;
+        auto eval = [&](const QString &code) {
+            const auto result = js.evaluate(code);
+            if (result.isError()) QTest::qFail(qPrintable(result.toString()), __FILE__, __LINE__);
+            return result;
+        };
+        eval(R"JS(
+            var location = {hostname:'www.youtube.com'}, innerWidth=1280, innerHeight=720;
+            var handlers={}, scrolls=0, background=0, dir='ltr', visible=true;
+            var window = {addEventListener:(name, fn, capture)=>{ if (capture) handlers[name]=fn }};
+            var getComputedStyle=()=>({direction:dir});
+            var button=(left,top,link=false)=>({
+                tabIndex:0, closest:()=>null, matches:s=>s.includes(link?'a[href]':'button'),
+                setAttribute(){ this.ring=true }, removeAttribute(){ this.ring=false },
+                getBoundingClientRect:()=>({left,top,width:100,height:40}),
+                focus(){ document.activeElement=this }, scrollIntoView:()=>scrolls++
+            });
+            var buttons=[button(744,24),button(705,746),button(595,746),button(819,746,true),button(338,814,true)];
+            var container={matches:()=>false}, field={matches:()=>true};
+            var dialog={matches:()=>true, querySelector:q=>q.startsWith('a['),
+                        querySelectorAll:s=>buttons.filter(b=>b.matches(s)), contains:()=>true};
+            var document={activeElement:container, addEventListener:()=>{},
+                          querySelector:()=>buttons.find(item=>item.ring),
+                          elementFromPoint:()=>({closest:()=>visible ? dialog : null})};
+            function press(key, type='keydown') {
+                let stopped=false;
+                handlers[type]({isTrusted:true,key,type,preventDefault:()=>{},stopImmediatePropagation:()=>stopped=true});
+                if (!stopped) ++background;
+                return buttons.indexOf(document.activeElement);
+            }
+        )JS");
+        eval(QString::fromUtf8(web::kTvVisibleFocus));
+        QCOMPARE(eval("press('ArrowDown')").toInt(), 2);
+        QCOMPARE(eval("press('ArrowRight')").toInt(), 1);
+        QVERIFY(eval("buttons.filter(b=>b.ring).length===1 && buttons[1].ring").toBool());
+        QCOMPARE(eval("press('ArrowRight','keyup')").toInt(), 1);
+        QCOMPARE(eval("press('ArrowRight'); press('ArrowRight')").toInt(), 3);
+        QCOMPARE(eval("press('ArrowLeft')").toInt(), 1);
+        QCOMPARE(eval("scrolls").toInt(), 5);
+        QCOMPARE(eval("document.activeElement=container; dir='rtl'; press('ArrowUp')").toInt(), 3);
+        QCOMPARE(eval("background").toInt(), 0);
+        QCOMPARE(eval("press('Enter'); document.activeElement=field; press('ArrowDown')").toInt(), -1);
+        QCOMPARE(eval("document.activeElement=container; visible=false; press('ArrowDown')").toInt(), -1);
+        QCOMPARE(eval("background").toInt(), 3);
+        eval("handlers={}; location.hostname='unrelatedyoutube.com'");
+        eval(QString::fromUtf8(web::kTvVisibleFocus));
+        QVERIFY(eval("!handlers.keydown").toBool());
     }
 
     void customServices() {

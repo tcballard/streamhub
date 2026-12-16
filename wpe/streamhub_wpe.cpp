@@ -501,7 +501,9 @@ int main(int argc, char **argv) {
     }
     if (fullscreen) {
         auto *focus = webkit_user_style_sheet_new(
-            ":focus-visible{outline:3px solid Highlight!important;outline-offset:2px!important}",
+            ":focus-visible{outline:3px solid Highlight!important;outline-offset:2px!important}"
+            "tp-yt-paper-dialog [data-streamhub-ring]"
+            "{outline:3px solid #4189ef!important;outline-offset:-3px!important}",
             WEBKIT_USER_CONTENT_INJECT_ALL_FRAMES, WEBKIT_USER_STYLE_LEVEL_USER, nullptr, nullptr);
         webkit_user_content_manager_add_style_sheet(ucm, focus);
         webkit_user_style_sheet_unref(focus);

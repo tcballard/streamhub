@@ -4,6 +4,63 @@ namespace web {
 // Spatial navigation can leave a button under a fixed header or notice.
 // Reveal only the focused item. The page and its choices remain intact.
 constexpr const char *kTvVisibleFocus = R"JS(
+// At 720p YouTube's consent row can sit below the dialog's viewport.
+// The player underneath still sees arrows as seek commands. Enter the
+// row on the first arrow, keeping selection entirely with the viewer.
+(() => {
+  if (!(location.hostname === 'youtube.com' || location.hostname.endsWith('.youtube.com'))) return;
+  // With a transient remote keyboard, WPE may update activeElement
+  // without matching :focus. Keep one visible ring until focus moves.
+  let marked = false;
+  const clearRing = () => {
+    if (!marked) return;
+    document.querySelector('[data-streamhub-ring]')?.removeAttribute('data-streamhub-ring');
+    marked = false;
+  };
+  document.addEventListener('pointerdown', clearRing, true);
+  document.addEventListener('focusin', clearRing, true);
+  const navigate = event => {
+    if (event.type === 'keydown' && event.key === 'Tab') clearRing();
+    if (!event.isTrusted || event.defaultPrevented || event.isComposing ||
+        event.altKey || event.ctrlKey || event.metaKey || event.shiftKey || document.hidden ||
+        !['ArrowDown','ArrowUp','ArrowLeft','ArrowRight'].includes(event.key)) return;
+    const dialog = document.elementFromPoint(innerWidth/2, innerHeight/2)?.closest('[aria-modal="true"]');
+    if (!dialog?.matches('tp-yt-paper-dialog[role="dialog"]') ||
+        !dialog.querySelector('a[href*="policies.google.com"]')) return;
+    const active = document.activeElement;
+    if (active?.isContentEditable || active?.matches('input,textarea,select,iframe,[role="textbox"],[role="slider"]')) return;
+    // The third choice is a link. The footer below also contains links.
+    const controls = Array.from(dialog.querySelectorAll('button:enabled,a[href]')).filter(item =>
+      item.tabIndex >= 0 && item.getBoundingClientRect().width > 0 &&
+      !item.closest('[hidden],[inert],[aria-hidden="true"],[aria-disabled="true"]'));
+    const buttons = controls.filter(item => item.matches('button'));
+    if (buttons.length < 2) return;
+    const bottom = buttons[buttons.length - 1].getBoundingClientRect();
+    const row = controls.filter(item => {
+      const r = item.getBoundingClientRect();
+      return r.height && Math.abs(r.top - bottom.top) < bottom.height/2;
+    }).sort((a,b) => a.getBoundingClientRect().left - b.getBoundingClientRect().left);
+    if (row.length !== 3 || row.filter(item => item.matches('button')).length < 2) return;
+    const index = row.indexOf(active);
+    const delta = event.key === 'ArrowLeft' ? -1 : event.key === 'ArrowRight' ? 1 : 0;
+    event.stopImmediatePropagation();
+    // Keep normal spatial navigation to the language and policy links.
+    if (event.type === 'keyup') return;
+    clearRing();
+    if (dialog.contains(active) && active.matches('button,a[href]') && (index < 0 || !delta)) return;
+    const first = getComputedStyle(dialog).direction === 'rtl' ? row.length - 1 : 0;
+    const next = row[index < 0 ? first : Math.max(0, Math.min(index + delta, row.length - 1))];
+    next.focus({focusVisible:true, preventScroll:true});
+    if (document.activeElement !== next) return;
+    next.setAttribute('data-streamhub-ring', '');
+    marked = true;
+    next.scrollIntoView({block:'center',inline:'nearest',behavior:'instant'});
+    event.preventDefault();
+  };
+  window.addEventListener('keydown', navigate, true);
+  window.addEventListener('keyup', navigate, true);
+})();
+
 // Some providers focus a whole dialog. WPE then searches outside the
 // dialog for a spatial neighbour. Let the first arrow enter its button
 // row. Never activate a choice or move focus out of a field.
@@ -111,6 +168,9 @@ constexpr const char *kTvPlayback = R"JS(
     document.addEventListener('play', (e) => {
       const v = e.target;
       if (!v || v.tagName !== 'VIDEO' || document.fullscreenElement) return;
+      // YouTube can start a hidden video behind its consent and sign-in
+      // dialogs. Leave fullscreen to its controls so those remain visible.
+      if (location.hostname === 'youtube.com' || location.hostname.endsWith('.youtube.com')) return;
       if (v.muted || (v.videoWidth && v.videoWidth < 320)) return;
       const target = v.closest('#smp-wrapper, .p_playerContainer, .webPlayerUIContainer, .dv-player-fullscreen, .watch-video, .btm-media-player, [data-testid="player-container"]') || v;
       if (target && target.requestFullscreen) target.requestFullscreen()?.catch(() => {});

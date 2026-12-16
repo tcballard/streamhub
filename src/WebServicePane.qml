@@ -40,6 +40,7 @@ Rectangle {
         + "  document.addEventListener('play', (e) => {"
         + "    const v = e.target;"
         + "    if (!v || v.tagName !== 'VIDEO' || document.fullscreenElement) return;"
+        + "    if (location.hostname === 'youtube.com' || location.hostname.endsWith('.youtube.com')) return;"
         + "    if (v.muted || (v.videoWidth && v.videoWidth < 320)) return;"
         + "    const target = v.closest('#smp-wrapper, .p_playerContainer, .webPlayerUIContainer, .dv-player-fullscreen, .watch-video, .btm-media-player, [data-testid=\"player-container\"]') || v;"
         + "    if (target && target.requestFullscreen) target.requestFullscreen().catch(() => {});"
