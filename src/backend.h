@@ -150,7 +150,6 @@ public:
     bool resumeLatest();
     Q_INVOKABLE bool refreshFailedStart(bool allowRefresh = true);
     Q_INVOKABLE void retryCurrentVideo();
-    Q_INVOKABLE void preResolveVideo(const QString &url);
     Q_INVOKABLE void setPreferredQuality(int height, double currentPosition = 0.0);
     Q_INVOKABLE void setSponsorBlockEnabled(bool on);
     Q_INVOKABLE void launchBluetoothSettings();
@@ -238,6 +237,7 @@ private:
     void rememberPlayer(const QString &id, const QByteArray &body, int expiresInSeconds);
     bool reusablePlayer(const QString &id);
     void forgetPlayer(const QString &id);
+    void clearPlayerCache();
     QNetworkReply *requestPlayer(const QString &videoId);
     void setStreamError(const QString &err);
     void setResolvingStream(bool resolving);
@@ -264,14 +264,12 @@ private:
     QNetworkReply *m_resolveReply = nullptr;
     QNetworkReply *m_hlsReply = nullptr;
     QNetworkReply *m_visitorReply = nullptr;
-    QString m_preResolveId;
     qint64 m_selectedAt = 0;
     bool m_modePending = false;
     void queryAudioSinks(const QString &switchError = {});
     QObject m_audioProcesses;
     bool m_audioBusy = false;
     QString m_audioError;
-    QNetworkReply *m_preResolveReply = nullptr;
     QNetworkReply *m_sponsorReply = nullptr;
     QString m_visitorData;
     QList<std::function<void()>> m_visitorWaiters;

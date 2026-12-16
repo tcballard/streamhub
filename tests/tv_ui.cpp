@@ -123,7 +123,7 @@ private:
     int selected() { return window->property("selectedIndex").toInt(); }
     void loadFixture(Offline &offline, Backend &backend, const QString &captions = {},
                      const QString &file = qEnvironmentVariable("TV_TEST_CLIP"), quint16 loopback = 0,
-                     const QString &audio = {}) {
+                     const QString &audio = {}, int expires = 12) {
         // Deliver a real parsed response without allowing mpv to contact an
         // external server. Substitute the test clip at the player boundary.
         QVERIFY(offline.last);
@@ -132,7 +132,9 @@ private:
         QVERIFY(offline.last->url().path().endsWith("/player"));
         {
             QSignalBlocker block(&backend);
-            offline.last->succeed("{\"playabilityStatus\":{\"status\":\"OK\"},\"streamingData\":{\"expiresInSeconds\":\"12\",\"formats\":[{\"height\":360,\"url\":\"https://test.invalid/a\"},{\"height\":720,\"url\":\"https://test.invalid/b\"}]}}");
+            offline.last->succeed("{\"playabilityStatus\":{\"status\":\"OK\"},\"streamingData\":{\"expiresInSeconds\":"
+                + QByteArray::number(expires)
+                + ",\"formats\":[{\"height\":360,\"url\":\"https://test.invalid/a\"},{\"height\":720,\"url\":\"https://test.invalid/b\"}]}}");
         }
         emit backend.resolvingStreamChanged();
         const auto source = loopback ? QString("http://127.0.0.1:%1/video?token=private-check").arg(loopback)
@@ -1226,6 +1228,34 @@ private slots:
         QVERIFY(!name->property("visible").toBool());
         QVERIFY(!backend.searchActive());
     }
+    void browseDoesNotRequestPlayback() {
+        Translator translator(dir.filePath("language"));
+        Theme theme(dir.path());
+        Offline offline;
+        QTemporaryDir profile;
+        QVERIFY(profile.isValid());
+        Backend backend(nullptr, profile.filePath("history.json"), &offline, true);
+        // Mirror the live app's warm visitor session without using the network.
+        backend.playVideo("abcdefghijk", "Unselected");
+        backend.stopPlayback();
+        offline.last->succeed("[\"Cg0000000000000000000000000000\"]");
+        QVERIFY(backend.parseSearchJson(results(12), "fixture"));
+        QQmlApplicationEngine engine;
+        load(engine, backend, theme, translator);
+        QCOMPARE(zone(), "grid");
+        for (const auto key : {Qt::Key_Right, Qt::Key_Right, Qt::Key_Down, Qt::Key_Left, Qt::Key_Left}) {
+            const int before = selected();
+            press(key);
+            QVERIFY(selected() != before);
+            QTest::qWait(510);
+        }
+        QCOMPARE(offline.playerRequests, 0);
+        press(Qt::Key_Return);
+        QCOMPARE(offline.playerRequests, 1);
+        QVERIFY(backend.resolvingStream());
+        press(Qt::Key_Escape);
+        QVERIFY(!backend.playing());
+    }
     void desktopConnectionRecovery() {
         Translator translator(dir.filePath("language"));
         Theme theme(dir.path());
@@ -1599,7 +1629,7 @@ private slots:
             const int previous = replies;
             const int manifests = offline.playerRequests;
             backend.playVideo(code == 403 ? "12345678901" : "98765432100", "Split tracks");
-            loadFixture(offline, backend, {}, clip, 0, blocked);
+            loadFixture(offline, backend, {}, clip, 0, blocked, 3600);
             auto *player = window->findChild<MpvItem *>();
             QVERIFY(player);
             QTRY_VERIFY(player->loaded() && player->position() > .25);
@@ -1627,7 +1657,15 @@ private slots:
         wav << quint32(64000);
         QCOMPARE(wave.write(QByteArray(64000, 0)), qint64(64000));
         wave.close();
-        backend.playVideo("abcdefghij2", "Valid split");
+        // A manual reselection should request new tracks instead of reopening
+        // the previous hour-long manifest whose audio was refused.
+        const auto beforeReplay = offline.playerRequests;
+        {
+            QSignalBlocker block(&backend);
+            backend.playVideo("12345678901", "Valid split");
+        }
+        QCOMPARE(offline.playerRequests, beforeReplay + 1);
+        emit backend.playingChanged();
         loadFixture(offline, backend, {}, clip, 0, QUrl::fromLocalFile(wave.fileName()).toString());
         auto *player = window->findChild<MpvItem *>();
         QVERIFY(player);

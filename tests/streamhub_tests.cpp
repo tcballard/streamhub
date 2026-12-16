@@ -662,7 +662,7 @@ private slots:
         QVERIFY(!backend.searchRetryable());
     }
 
-    void oversizedPlayerAndPromotedPreloadRecover() {
+    void oversizedPlayerAndChunkedReplyRecover() {
         QTemporaryDir dir;
         PlayerNetwork network;
         Backend backend(nullptr, dir.filePath("history.json"), &network, true);
@@ -688,13 +688,11 @@ private slots:
         QVERIFY(backend.streamError().isEmpty());
         backend.stopPlayback();
 
-        backend.preResolveVideo("12345678901");
-        auto *preload = network.requests.last();
-        preload->appendChunk(player);
         backend.playVideo("12345678901", "Second");
-        QCOMPARE(network.requests.last(), preload);
-        preload->appendChunk(QByteArray(4 * MiB, ' '));
-        QCOMPARE(preload->error(), QNetworkReply::OperationCanceledError);
+        auto *chunked = network.requests.last();
+        chunked->appendChunk(player);
+        chunked->appendChunk(QByteArray(4 * MiB, ' '));
+        QCOMPARE(chunked->error(), QNetworkReply::OperationCanceledError);
         QVERIFY(!backend.resolvingStream());
         QVERIFY(backend.currentVideoStreamUrl().isEmpty());
         QVERIFY(!backend.streamError().isEmpty());
@@ -953,6 +951,41 @@ private slots:
         QCOMPARE(backend.currentQuality(), 720);
     }
 
+    void retryDiscardsTracksFromThePreviousVisitor() {
+        QTemporaryDir dir;
+        PlayerNetwork network;
+        Backend backend(nullptr, dir.filePath("history.json"), &network, true);
+        const QByteArray player = R"({"playabilityStatus":{"status":"OK"},"streamingData":{
+            "expiresInSeconds":3600,"hlsManifestUrl":"https://test.invalid/master.m3u8"}})";
+        const QByteArray manifest = "#EXTM3U\n#EXT-X-STREAM-INF:RESOLUTION=1280x720\nhigh.m3u8\n";
+        backend.playVideo("abcdefghijk", "First");
+        network.requests.last()->deliver(R"(["Cg0000000000000000000000000000"])");
+        network.requests.last()->deliver(player);
+        network.requests.last()->deliver(manifest);
+        QCOMPARE(backend.currentQuality(), 720);
+        backend.stopPlayback();
+        backend.playVideo("abcdefghijk", "Same session");
+        QCOMPARE(backend.currentQuality(), 720);
+        QCOMPARE(network.requests.size(), 3);
+
+        backend.playVideo("12345678901", "Second");
+        network.requests.last()->tlsFailure();
+        QVERIFY(!backend.streamError().isEmpty());
+        backend.retryCurrentVideo();
+        network.requests.last()->deliver(R"(["Cg1111111111111111111111111111"])");
+        network.requests.last()->deliver(player);
+        network.requests.last()->deliver(manifest);
+        QCOMPARE(backend.currentQuality(), 720);
+        backend.playVideo("abcdefghijk", "New session");
+        QVERIFY(backend.resolvingStream());
+        QCOMPARE(network.requests.size(), 8);
+        QVERIFY(network.requests.last()->url().path().endsWith("/player"));
+        network.requests.last()->deliver(player);
+        QCOMPARE(network.requests.last()->url().path(), "/master.m3u8");
+        network.requests.last()->deliver(QByteArray(manifest).replace("high", "fresh"));
+        QCOMPARE(backend.currentVideoStreamUrl(), "https://test.invalid/fresh.m3u8");
+    }
+
     void shortLivedStreamsAreResolvedAgain() {
         const QByteArray player = "{\"playabilityStatus\":{\"status\":\"OK\"},\"streamingData\":{\"expiresInSeconds\":\"12\",\"formats\":[{\"height\":360,\"url\":\"https://test.invalid/movie\"}]}}";
         QCOMPARE(InnerTube::parsePlayerJson(player, 720).expiresInSeconds, 12);
@@ -981,7 +1014,7 @@ private slots:
         backend.stopPlayback();
     }
 
-    void playReusesPendingRequestAndResolvesRelativeHlsTracks() {
+    void playReusesVisitorAndResolvesRelativeHlsTracks() {
         QTemporaryDir dir;
         PlayerNetwork network;
         Backend backend(nullptr, dir.filePath("history.json"), &network);
@@ -994,14 +1027,11 @@ private slots:
         network.requests.first()->deliver("[\"Cg0000000000000000000000000000\"]");
 
         const QString url = "https://www.youtube.com/watch?v=12345678901";
-        backend.preResolveVideo(url);
-        backend.preResolveVideo(url);
-        QCOMPARE(network.requests.size(), 2);
-        auto *preload = network.requests.last();
+        QCOMPARE(network.requests.size(), 1);
         backend.playVideo(url, "Next");
         QCOMPARE(network.requests.size(), 2);
         QVERIFY(backend.resolvingStream());
-        preload->deliver("{\"playabilityStatus\":{\"status\":\"OK\"},\"streamingData\":{\"hlsManifestUrl\":\"https://media.example/track/master.m3u8\"}}");
+        network.requests.last()->deliver("{\"playabilityStatus\":{\"status\":\"OK\"},\"streamingData\":{\"hlsManifestUrl\":\"https://media.example/track/master.m3u8\"}}");
         QCOMPARE(network.requests.size(), 3);
         network.requests.last()->deliver(
             "#EXTM3U\n#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"aac\",DEFAULT=YES,URI=\"../audio.m3u8\"\n"

@@ -126,8 +126,6 @@ QNetworkReply *boundedMetadata(QNetworkReply *reply, qint64 limit) {
         reply->setProperty(oversized, true);
         if (!reply->isFinished()) reply->abort();
     };
-    // Use the reply as context so promoting a preload to an active request
-    // (which disconnects its Backend callbacks) keeps the limit in place.
     QObject::connect(reply, &QNetworkReply::metaDataChanged, reply, check);
     QObject::connect(reply, &QIODevice::readyRead, reply, check);
     QObject::connect(reply, &QNetworkReply::finished, reply, check);
@@ -348,11 +346,6 @@ Backend::~Backend() {
         m_resolveReply->disconnect(this);
         m_resolveReply->abort();
         m_resolveReply->deleteLater();
-    }
-    if (m_preResolveReply) {
-        m_preResolveReply->disconnect(this);
-        m_preResolveReply->abort();
-        m_preResolveReply->deleteLater();
     }
     if (m_sponsorReply) {
         m_sponsorReply->disconnect(this);
@@ -592,6 +585,12 @@ void Backend::forgetPlayer(const QString &id) {
     m_playerCacheOrder.removeAll(id);
 }
 
+void Backend::clearPlayerCache() {
+    m_playerJsonCache.clear();
+    m_hlsCache.clear();
+    m_playerCacheOrder.clear();
+}
+
 bool Backend::reusablePlayer(const QString &id) {
     const auto player = m_playerJsonCache.constFind(id);
     if (player == m_playerJsonCache.cend()) return false;
@@ -611,37 +610,6 @@ void Backend::rememberPlayer(const QString &id, const QByteArray &body, int expi
         const QString oldest = m_playerCacheOrder.first();
         forgetPlayer(oldest);
     }
-}
-
-void Backend::preResolveVideo(const QString &url) {
-    const QString videoId = InnerTube::extractVideoId(url);
-    if (videoId.isEmpty() || reusablePlayer(videoId))
-        return;
-    if (m_visitorData.isEmpty() || (m_preResolveReply && m_preResolveId == videoId))
-        return;
-
-    if (m_preResolveReply) {
-        m_preResolveReply->disconnect(this);
-        m_preResolveReply->abort();
-        m_preResolveReply->deleteLater();
-        m_preResolveReply = nullptr;
-    }
-
-    m_preResolveId = videoId;
-    m_preResolveReply = requestPlayer(videoId);
-    connect(m_preResolveReply, &QNetworkReply::finished, this, [this, videoId] {
-        QNetworkReply *reply = m_preResolveReply;
-        m_preResolveReply = nullptr;
-        if (!reply)
-            return;
-        const QByteArray body = metadataBody(reply);
-        reply->deleteLater();
-        if (body.isEmpty())
-            return;
-        const auto stream = InnerTube::parsePlayerJson(body, m_maxHeight);
-        if (stream.ok())
-            rememberPlayer(videoId, body, stream.expiresInSeconds);
-    });
 }
 
 void Backend::setStreamError(const QString &err) {
@@ -679,7 +647,11 @@ void Backend::ensureVisitorData(std::function<void()> onReady) {
         m_visitorReply = nullptr;
         if (reply) {
             const QString vd = InnerTube::extractVisitorData(metadataBody(reply));
-            if (!vd.isEmpty()) m_visitorData = vd;
+            if (!vd.isEmpty() && vd != m_visitorData) {
+                // A previous request may have completed without visitor data.
+                clearPlayerCache();
+                m_visitorData = vd;
+            }
             reply->deleteLater();
         }
         auto waiters = std::move(m_visitorWaiters);
@@ -995,11 +967,9 @@ bool Backend::refreshFailedStart(bool allowRefresh) {
 void Backend::retryCurrentVideo() {
     if (!m_playing || m_currentUrl.isEmpty())
         return;
-    const QString videoId = InnerTube::extractVideoId(m_currentUrl);
     m_previousQuality = -1;
     m_canRefreshOnLoadError = false;
     m_failedStart = {};
-    if (!videoId.isEmpty()) forgetPlayer(videoId);
     // A failed load leaves the previous resume request intact. Once a file
     // has made progress prefer that position, even after MPV_EVENT_END_FILE.
     if (m_player && !m_currentVideoStreamUrl.isEmpty() && m_player->position() > 3 &&
@@ -1008,6 +978,9 @@ void Backend::retryCurrentVideo() {
         emit currentVideoChanged();
     }
     m_selectedAt = device::nowMs();
+    // A manual retry starts a new visitor session. No other video's signed
+    // links or parsed manifests should outlive the session that issued them.
+    clearPlayerCache();
     m_visitorData.clear();
     resolveCurrentVideoStream(m_currentUrl);
 }
@@ -1016,13 +989,7 @@ void Backend::fetchPlayerForVideo(const QString &url, const QString &videoId) {
     if (!m_playing || m_currentUrl != url || m_resolveReply)
         return;
 
-    if (m_preResolveReply && m_preResolveId == videoId) {
-        m_resolveReply = m_preResolveReply;
-        m_preResolveReply = nullptr;
-        m_resolveReply->disconnect(this);
-    } else {
-        m_resolveReply = requestPlayer(videoId);
-    }
+    m_resolveReply = requestPlayer(videoId);
     connect(m_resolveReply, &QNetworkReply::finished, this, [this, url, videoId] {
         QNetworkReply *reply = m_resolveReply;
         m_resolveReply = nullptr;
@@ -1086,7 +1053,7 @@ void Backend::resolveCurrentVideoStream(const QString &url) {
 
     if (m_previousQuality < 0) fetchSponsorSegments({});
 
-    // Reuse a completed manifest or the response from hover preloading.
+    // Reuse a completed manifest for a recently selected video.
     if (reusablePlayer(videoId)) {
         if (m_hlsCache.contains(videoId)) applyResolvedHls(videoId);
         else applyResolvedPlayerJson(url, videoId, m_playerJsonCache.value(videoId).json);
@@ -1453,6 +1420,13 @@ void Backend::attachPlayer(MpvItem *player) {
         return;
     }
     connect(player, &MpvItem::loadedChanged, this, &Backend::updatePlayerState);
+    // Keep the picture playing if an independent track fails. Only an
+    // explicit replay or quality change should request fresh tracks.
+    const auto discardTracks = [this] {
+        if (m_playing) forgetPlayer(InnerTube::extractVideoId(m_currentUrl));
+    };
+    connect(player, &MpvItem::audioUnavailable, this, discardTracks);
+    connect(player, &MpvItem::captionsUnavailable, this, discardTracks);
     connect(player, &MpvItem::pausedChanged, this, &Backend::updatePlayerState);
     connect(player, &MpvItem::pausedChanged, this, [this, player] {
         if (player->paused()) savePlayerProgress();

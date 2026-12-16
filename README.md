@@ -21,7 +21,7 @@ Each icon starts its player on demand. The Hub and YouTube share one native proc
 
 ## Features
 
-- **Pure C++ YouTube engine (zero Python / zero `yt-dlp`)**: Direct InnerTube search (`ANDROID_VR`), signed-in Home / Subscriptions / Watch Later feeds (via Chromium/Chrome/Firefox cookie reader), hover/focus stream pre-resolution, and embedded `libmpv` playback.
+- **Native YouTube engine in C++** with InnerTube search, signed-in Home / Subscriptions / Watch Later feeds (via Chromium/Chrome/Firefox cookie reader), on-demand stream selection and embedded `libmpv` playback. Browsing cards requests no playback links. The player requires neither Python nor `yt-dlp`.
 - **In-window cinema player**: Custom hover-preview scrub bar, `CC` WebVTT captions (`S`), quality picker (Auto or available resolutions up to 1080p), playback speed (`0.5×`–`2×`), optional **SponsorBlock** auto-skip, Continue Watching resume, Up Next autoplay, MPRIS2 media controls, and automatic screen-sleep inhibition.
 - **Apps & accounts** manages 12 built-in providers and custom web apps. Published web apps use WPE WebKit. Hub-only services can use Qt WebEngine when available. Media support, DRM, location and account requirements vary by service.
 - **tvOS 10-foot living-room UX**: Full spatial D-pad navigation across all zones, `--tv` / Makase `tv` mode auto-fullscreen, slide-over **Control Center** (`C`) with PipeWire / Bluetooth audio output switching and Makase mode switching, and a C++ **Apple Siri Remote** BLE daemon (`streamhub-siri-remote`).

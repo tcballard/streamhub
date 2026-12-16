@@ -245,22 +245,9 @@ ApplicationWindow {
         }
     }
 
-    Timer {
-        id: preResolveTimer
-        interval: 400
-        repeat: false
-        onTriggered: {
-            if (!backend.playing && !win.typing && win.focusZone === "grid" && win.featuredVideo && win.featuredVideo.url) {
-                backend.preResolveVideo(win.featuredVideo.url)
-            }
-        }
-    }
-
     property string selectedUrl: ""
     onSelectedIndexChanged: {
         selectedUrl = selectedIndex >= 0 && selectedIndex < backend.results.length ? backend.results[selectedIndex].url : ""
-        if (!backend.playing && selectedIndex >= 0)
-            preResolveTimer.restart()
     }
 
     function cycleQuality() {
