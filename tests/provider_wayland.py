@@ -81,7 +81,7 @@ def test(args, root, cleanup):
     if args.render_node:
         env.pop("LIBGL_ALWAYS_SOFTWARE")
         env.update(WLR_RENDERER="gles2", WLR_RENDER_DRM_DEVICE=str(args.render_node))
-    playback = args.play_public or args.controls_fps
+    playback = args.play_public or args.controls_fps or args.web_audio
     if playback:
         null = root / "null.conf"
         # ALSA's null PCM consumes audio faster than a real clock. Test the
@@ -436,7 +436,7 @@ def test(args, root, cleanup):
 
     spawn("dbus-daemon", "--session", "--nofork", "--address=" + env["DBUS_SESSION_BUS_ADDRESS"])
     until(lambda: (root / "bus").is_socket(), "session bus")
-    if args.clocked_audio or args.controls_fps:
+    if args.clocked_audio or args.controls_fps or args.web_audio:
         # Only the policy manager is started. It has no hardware, capture or
         # Bluetooth monitors. All sockets and the isolated sink live in root.
         assert Path(env["XDG_RUNTIME_DIR"]) == root
@@ -492,6 +492,34 @@ context.objects = [
         current = outputs[0]["current_mode"]
         assert (current["width"], current["height"], current["refresh"]) == (*tv_size, 60000)
         print("Private playback display", mode, flush=True)
+    if args.web_audio:
+        # A web page can show a real AAC track and advance its video clock
+        # even when GStreamer has fallen back to a silent output.
+        servers = local_sites(cleanup)
+        flow = media_fixture(root, cleanup, call, servers, audio=True)
+        flow.retry.set()
+        browser = spawn(args.build / "streamhub-wpe", "--provider", "jellyfin")
+        until(lambda: "play-ready" in flow.events, "local browser ready", 15)
+        assert apps()[0]["pid"] == browser.pid and apps()[0]["app_id"] == LOCAL_BROWSER
+        key("Return")
+        until(lambda: flow.played or flow.error, "local web playback", 15)
+        assert not flow.error and "trusted-click" in flow.events
+        key("u")
+        until(lambda: "unmuted" in flow.events, "web unmute")
+        assert "tracks-no" not in flow.events
+        before = len(flow.played)
+        until(lambda: virtual_sink()["state"] == "RUNNING", "web audio reaching PipeWire", 7)
+        check_audio()
+        until(lambda: len(flow.played) >= before + 3, "web frames advancing with sound", 7)
+        check_audio()
+        shot("web-audio")
+        key("Menu")
+        assert browser.wait(8) == 0
+        until(lambda: not apps(), "web player cleanup")
+        until(lambda: not json.loads(call("pactl", "-f", "json", "list", "sink-inputs")),
+              "web audio stream cleanup")
+        print("PASS local WPE playback, PipeWire stream and cleanup")
+        return
     if args.controls_fps:
         from playback_controls import control_clip, measure_menu
         env.update(STREAMHUB_BENCH_FILE=control_clip(root, env, args.controls_fps, height=args.height),
@@ -1211,6 +1239,8 @@ if __name__ == "__main__":
     if not __debug__:
         parser.error("Python assertions must be enabled")
     parser.add_argument("build", type=lambda p: Path(p).resolve())
+    parser.add_argument("--web-audio", action="store_true",
+                        help="test WPE and a private PipeWire clock using local video on loopback port 8096")
     parser.add_argument(
         "--switch-web",
         action="store_true",
@@ -1297,6 +1327,10 @@ if __name__ == "__main__":
         help="keep a long public result playing for 15–3600 seconds and reconnect the remote peer",
     )
     args = parser.parse_args()
+    if args.web_audio and (args.form != "tv" or args.play_public or args.controls_fps
+                           or args.desktop_entries or args.hub_first or args.receiver or args.leave_cycles
+                           or args.refocus_cycles != 1 or args.cycles != 2):
+        parser.error("--web-audio runs separately on the private TV display")
     if args.display_height != 720 and not (args.play_public or args.controls_fps):
         parser.error("--display-height requires --play-public or --controls-fps")
     if not 0 <= args.result_index < 2 * TV_GRIDS[args.display_height][1]:

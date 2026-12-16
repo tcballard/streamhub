@@ -137,7 +137,14 @@ Prefer matching distribution packages for GStreamer, including `gst-plugins-good
 )
 ```
 
-The staging tool checks package versions, hashes and signatures before extracting eight plugin files. WPE checks the GStreamer runtime version at launch, respects existing plugin path overrides and uses a separate registry. Recheck playback after system upgrades. Build this fallback again for the matching version or use the updated system plugins. ARM packages always use the target distribution's plugins.
+The staging tool checks package versions, hashes and signatures before extracting nine plugin files. The PulseAudio output plugin lets the browser send audio through PipeWire's PulseAudio service. WPE checks the GStreamer runtime version at launch, respects existing plugin path overrides and uses a separate registry. Recheck playback after system upgrades. Build this fallback again for the matching version or use the updated system plugins. ARM packages always use the target distribution's plugins.
+
+Check web audio independently with a local H.264 and AAC video, a private display and an isolated PipeWire sink. This requires port 8096 on loopback, FFmpeg, Sway, WirePlumber and the PipeWire PulseAudio service. The test checks that a stream reaches the virtual sink during playback and closes on exit. It cannot verify speakers or HDMI.
+
+```sh
+python3 -B tests/provider_wayland.py "$HOME/.local/bin" --web-audio \
+    --render-node /dev/dri/renderD128 --out "$out/web-audio"
+```
 
 ## Orchard and TV deployment
 

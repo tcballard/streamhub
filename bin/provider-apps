@@ -44,7 +44,7 @@ OPTIONAL = {
 PLUGIN_DIR = "lib/streamhub/gstreamer-1.0"
 MODULES = {
     "gst-plugins-good": ("isomp4", "autodetect", "audioparsers", "audiofx",
-                         "adaptivedemux2", "matroska", "vpx"),
+                         "adaptivedemux2", "matroska", "vpx", "pulseaudio"),
     "gst-libav": ("libav",),
 }
 CODECS = (f"{PLUGIN_DIR}/VERSION",) + tuple(

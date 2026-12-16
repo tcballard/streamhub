@@ -64,7 +64,8 @@ def media_environment(args, root, env):
     if args.gst_plugins:
         plugins = root/"DATA_HOME"/"gstreamer-1.0"/"plugins"
         plugins.mkdir(mode=0o700, parents=True)
-        for name in ("libgstisomp4.so", "libgstlibav.so", "libgstautodetect.so", "libgstaudioparsers.so"):
+        for name in ("libgstisomp4.so", "libgstlibav.so", "libgstautodetect.so", "libgstaudioparsers.so",
+                     "libgstpulseaudio.so"):
             for directory in args.gst_plugins:
                 candidate = directory / name
                 if candidate.is_file() and not candidate.is_symlink():

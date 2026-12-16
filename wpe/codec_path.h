@@ -12,7 +12,7 @@ inline bool completeCodecBundle(const char *plugins) {
     static constexpr const char *files[] = {
         "VERSION", "libgstisomp4.so", "libgstautodetect.so", "libgstaudioparsers.so",
         "libgstaudiofx.so", "libgstadaptivedemux2.so", "libgstmatroska.so",
-        "libgstvpx.so", "libgstlibav.so", nullptr
+        "libgstvpx.so", "libgstlibav.so", "libgstpulseaudio.so", nullptr
     };
     if (g_file_test(plugins, G_FILE_TEST_IS_SYMLINK)) return false;
     g_autoptr(GDir) dir = g_dir_open(plugins, 0, nullptr);

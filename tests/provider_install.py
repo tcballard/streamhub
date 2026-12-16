@@ -176,6 +176,7 @@ with tempfile.TemporaryDirectory() as d:
             assert item['TryExec'] == 'streamhub-open'
             assert ET.parse(prefix/'share/icons/hicolor/scalable/apps'/(ident+'.svg')).getroot().tag.endswith('svg')
         assert bool(list(prefix.glob('lib/streamhub/gstreamer-1.0/*.so'))) == bool(extra)
+        assert (prefix/'lib/streamhub/gstreamer-1.0/libgstpulseaudio.so').is_file() == bool(extra)
         assert command('install')=='verified'
         if extra:
             leftover.write_bytes(b'added after install')
