@@ -110,7 +110,10 @@ ApplicationWindow {
     property bool resumeApplied: false
     readonly property bool playbackFailed: backend.streamError.length > 0 || playerErrorText.length > 0
     property bool secondaryAction: false
-    onPlaybackFailedChanged: if (playbackFailed) { secondaryAction = false; transport.dismiss() }
+    onPlaybackFailedChanged: if (playbackFailed) {
+        secondaryAction = backend.streamRefused
+        transport.dismiss()
+    }
     property var upNextVideo: null
     property int upNextCountdown: 0
     property string hudText: ""
@@ -613,6 +616,7 @@ ApplicationWindow {
             win.dpadUsed()
             if (win.standalone && !backend.playing) { browseRoot.item.move(Qt.Key_Up); return }
             if (backend.playing) {
+                if (win.playbackFailed || win.upNextVideo) return
                 win.adjustVolume(5)
                 return
             }
@@ -643,7 +647,8 @@ ApplicationWindow {
             win.dpadUsed()
             if (win.standalone && !backend.playing) { browseRoot.item.move(Qt.Key_Down); return }
             if (backend.playing) {
-                if (backend.tvMode && !win.playbackFailed && !win.upNextVideo) transport.open()
+                if (win.playbackFailed || win.upNextVideo) return
+                if (backend.tvMode) transport.open()
                 else win.adjustVolume(-5)
                 return
             }

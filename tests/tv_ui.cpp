@@ -40,6 +40,12 @@ public:
         setFinished(true);
         emit finished();
     }
+    void refused(int status) {
+        setAttribute(QNetworkRequest::HttpStatusCodeAttribute, status);
+        setError(UnknownContentError, "private fixture detail");
+        setFinished(true);
+        emit finished();
+    }
     void succeed(QByteArray data = "{\"contents\":[{\"videoRenderer\":{\"videoId\":\"abcdefghijk\",\"title\":{\"simpleText\":\"Recovered\"}}}]}") {
         bytes.setData(data);
         bytes.open(ReadOnly);
@@ -1255,6 +1261,40 @@ private slots:
         QVERIFY(backend.resolvingStream());
         press(Qt::Key_Escape);
         QVERIFY(!backend.playing());
+    }
+    void refusalFocusAndReturn() {
+        Translator translator(dir.filePath("language"));
+        Theme theme(dir.path());
+        Offline offline;
+        QTemporaryDir profile;
+        QVERIFY(profile.isValid());
+        Backend backend(nullptr, profile.filePath("history.json"), &offline, true);
+        QVERIFY(backend.parseSearchJson(results(12), "fixture"));
+        QQmlApplicationEngine engine;
+        load(engine, backend, theme, translator);
+        press(Qt::Key_Right, 2);
+        QCOMPARE(selected(), 2);
+        for (const int stage : {0, 1, 2, 3}) {
+            const auto before = offline.playerRequests;
+            press(Qt::Key_Return);
+            QVERIFY(backend.resolvingStream());
+            if (stage > 0 && offline.last->url().path() == "/sw.js_data")
+                offline.last->succeed(R"(["Cg0000000000000000000000000000"])");
+            if (stage == 2)
+                offline.last->succeed("{\"playabilityStatus\":{\"status\":\"OK\"},\"streamingData\":{"
+                                      "\"hlsManifestUrl\":\"https://test.invalid/master.m3u8\"}}");
+            if (stage == 3) offline.last->succeed(R"({"playabilityStatus":{"status":"LOGIN_REQUIRED","reason":"Sign in to watch."}})");
+            else offline.last->refused(stage == 0 ? 429 : 403);
+            QVERIFY(backend.streamRefused());
+            QVERIFY(window->property("secondaryAction").toBool());
+            QVERIFY(window->property("playbackFailed").toBool());
+            if (stage == 1) shot("player-refusal");
+            press(Qt::Key_Return);
+            QTRY_VERIFY(!backend.playing());
+            QCOMPARE(offline.playerRequests, before + (stage ? 1 : 0));
+            QCOMPARE(selected(), 2);
+            QCOMPARE(zone(), "grid");
+        }
     }
     void desktopConnectionRecovery() {
         Translator translator(dir.filePath("language"));

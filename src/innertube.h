@@ -15,6 +15,7 @@ struct ResolvedStream {
     QList<int> availableHeights;
     int selectedHeight = 0;
     int expiresInSeconds = -1; // Missing lifetime. Zero means do not reuse.
+    bool refused = false;
     QString error;
 
     bool ok() const { return !videoUrl.isEmpty() || !hlsUrl.isEmpty(); }

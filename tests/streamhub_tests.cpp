@@ -76,9 +76,15 @@ public:
         setHeader(QNetworkRequest::ContentLengthHeader, size);
         emit metaDataChanged();
     }
-    void httpError(int status) {
+    void httpError(int status, bool retryAfter = false) {
         setAttribute(QNetworkRequest::HttpStatusCodeAttribute, status);
+        if (retryAfter) setRawHeader("Retry-After", "60");
         setError(status >= 500 ? UnknownServerError : UnknownContentError, "fixture");
+        setFinished(true);
+        emit finished();
+    }
+    void disconnected() {
+        setError(RemoteHostClosedError, "private connection details");
         setFinished(true);
         emit finished();
     }
@@ -863,7 +869,8 @@ private slots:
         QVERIFY(!backend.resolvingStream());
         retry();
         network.requests.last()->httpError(403);
-        QCOMPARE(backend.streamError(), "Could not connect to YouTube (403)");
+        QCOMPARE(backend.streamError(), "The video service denied access (403).");
+        QVERIFY(backend.streamRefused());
         retry();
         network.requests.last()->deliver({});
         QCOMPARE(backend.streamError(), "Could not parse video stream");
@@ -951,12 +958,98 @@ private slots:
         QCOMPARE(backend.currentQuality(), 720);
     }
 
+    void metadataRefusalsStopAtTheFailedRequest() {
+        for (const auto code : {401, 403, 407, 429, 451}) {
+            for (const auto stage : {0, 1, 2}) {
+                QTemporaryDir dir;
+                PlayerNetwork network;
+                Backend backend(nullptr, dir.filePath("history.json"), &network, true);
+                backend.playVideo("abcdefghijk", "Movie");
+                if (stage >= 1) network.requests.last()->deliver(R"(["Cg0000000000000000000000000000"])");
+                if (stage == 2) network.requests.last()->deliver("{\"playabilityStatus\":{\"status\":\"OK\"},\"streamingData\":{"
+                    "\"formats\":[{\"height\":360,\"url\":\"https://test.invalid/low\"}],"
+                    "\"hlsManifestUrl\":\"https://test.invalid/master.m3u8\"}}");
+                network.requests.last()->httpError(code);
+                QCOMPARE(network.requests.size(), stage + 1);
+                QVERIFY(backend.streamRefused());
+                QVERIFY(backend.streamError().contains(QString::number(code)));
+                QVERIFY(!backend.resolvingStream());
+                QVERIFY(backend.currentVideoStreamUrl().isEmpty());
+                QVERIFY(!backend.m_playerRetry.isActive());
+                backend.stopPlayback();
+                QVERIFY(!backend.streamRefused());
+            }
+        }
+        // The launch-time visitor request finished before the user selected anything.
+        QTemporaryDir dir;
+        PlayerNetwork network;
+        Backend backend(nullptr, dir.filePath("history.json"), &network, true);
+        backend.requestVisitorData();
+        network.requests.last()->httpError(429);
+        QVERIFY(backend.streamError().isEmpty());
+        backend.playVideo("abcdefghijk", "Denied");
+        QCOMPARE(network.requests.size(), 1);
+        QVERIFY(backend.streamRefused());
+        backend.retryCurrentVideo();
+        QCOMPARE(network.requests.size(), 2);
+        network.requests.last()->tlsFailure();
+        QCOMPARE(network.requests.size(), 2);
+        QVERIFY(!backend.streamRefused());
+        QVERIFY(backend.streamError().contains("securely"));
+        QVERIFY(!backend.m_playerRetry.isActive());
+    }
+
+    void transientPlayerFailureHasOneCancellableRetry() {
+        QTemporaryDir dir;
+        PlayerNetwork network;
+        Backend backend(nullptr, dir.filePath("history.json"), &network, true);
+        const QByteArray response = "{\"playabilityStatus\":{\"status\":\"OK\"},\"streamingData\":{"
+            "\"formats\":[{\"height\":720,\"url\":\"https://test.invalid/movie\"}]}}";
+        backend.playVideo("abcdefghijk", "Transient", {}, {}, 19);
+        const auto start = backend.selectedAt();
+        network.requests.last()->deliver(R"(["Cg0000000000000000000000000000"])");
+        network.requests.last()->disconnected();
+        QCOMPARE(network.requests.size(), 2);
+        QVERIFY(backend.resolvingStream() && backend.streamError().isEmpty());
+        QTRY_COMPARE_WITH_TIMEOUT(network.requests.size(), 3, 2000);
+        QVERIFY(network.requests.last()->url().path().endsWith("/player"));
+        network.requests.last()->deliver(response);
+        QCOMPARE(backend.currentQuality(), 720);
+        QCOMPARE(backend.currentResumePosition(), 19.);
+        QCOMPARE(backend.selectedAt(), start);
+        QVERIFY(!backend.refreshFailedStart());
+        QCOMPARE(network.requests.size(), 3);
+
+        backend.playVideo("12345678901", "Outage");
+        network.requests.last()->httpError(503);
+        QTRY_COMPARE_WITH_TIMEOUT(network.requests.size(), 5, 2000);
+        network.requests.last()->httpError(503);
+        QVERIFY(!backend.resolvingStream() && backend.streamError().contains("503"));
+        QVERIFY(!backend.m_playerRetry.isActive());
+        backend.playVideo("12345678901", "Retry later");
+        network.requests.last()->httpError(503, true);
+        QVERIFY(!backend.resolvingStream() && !backend.m_playerRetry.isActive());
+        backend.playVideo("12345678901", "Cancelled");
+        network.requests.last()->disconnected();
+        QVERIFY(backend.m_playerRetry.isActive());
+        backend.stopPlayback();
+        QVERIFY(!backend.m_playerRetry.isActive());
+        backend.playVideo("12345678901", "Replaced");
+        network.requests.last()->httpError(502);
+        QVERIFY(backend.m_playerRetry.isActive());
+        backend.playVideo("abcdefghijk", "Replacement");
+        QVERIFY(!backend.m_playerRetry.isActive());
+        network.requests.last()->deliver(response);
+        QCOMPARE(backend.currentQuality(), 720);
+        QCOMPARE(network.requests.size(), 9);
+    }
+
     void retryDiscardsTracksFromThePreviousVisitor() {
         QTemporaryDir dir;
         PlayerNetwork network;
         Backend backend(nullptr, dir.filePath("history.json"), &network, true);
-        const QByteArray player = R"({"playabilityStatus":{"status":"OK"},"streamingData":{
-            "expiresInSeconds":3600,"hlsManifestUrl":"https://test.invalid/master.m3u8"}})";
+        const QByteArray player = "{\"playabilityStatus\":{\"status\":\"OK\"},\"streamingData\":{"
+            "\"expiresInSeconds\":3600,\"hlsManifestUrl\":\"https://test.invalid/master.m3u8\"}}";
         const QByteArray manifest = "#EXTM3U\n#EXT-X-STREAM-INF:RESOLUTION=1280x720\nhigh.m3u8\n";
         backend.playVideo("abcdefghijk", "First");
         network.requests.last()->deliver(R"(["Cg0000000000000000000000000000"])");

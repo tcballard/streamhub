@@ -12,8 +12,8 @@
 #include <QNetworkReply>
 #include <QObject>
 #include <QString>
+#include <QTimer>
 #include <QVariantList>
-#include <functional>
 
 struct ResolvedStream;
 
@@ -53,6 +53,7 @@ class Backend : public QObject {
     Q_PROPERTY(double currentResumePosition READ currentResumePosition NOTIFY currentVideoChanged)
     Q_PROPERTY(QString statusMessage READ statusMessage NOTIFY statusMessageChanged)
     Q_PROPERTY(QString streamError READ streamError NOTIFY streamErrorChanged)
+    Q_PROPERTY(bool streamRefused READ streamRefused NOTIFY streamErrorChanged)
     Q_PROPERTY(bool resolvingStream READ resolvingStream NOTIFY resolvingStreamChanged)
     Q_PROPERTY(QString hwLabel READ hwLabel CONSTANT)
     Q_PROPERTY(QString deviceModel READ deviceModel CONSTANT)
@@ -114,6 +115,7 @@ public:
     double currentResumePosition() const { return m_currentResumePosition; }
     QString statusMessage() const { return m_statusMessage; }
     QString streamError() const { return m_streamError; }
+    bool streamRefused() const { return m_streamRefused; }
     bool resolvingStream() const { return m_resolvingStream; }
     QString hwLabel() const { return m_hwLabel; }
     QString deviceModel() const { return m_deviceModel; }
@@ -225,21 +227,21 @@ private:
     void startFastSearch(const QString &query, const QString &cacheKey = {});
     void startBrowseFeed(const QString &browseId, const QString &label);
     void resolveCurrentVideoStream(const QString &url);
-    void ensureVisitorData(std::function<void()> onReady);
-    void fetchPlayerForVideo(const QString &url, const QString &videoId);
+    void requestVisitorData();
+    void fetchCurrentPlayer();
     void fetchHlsManifest(const QString &url, const QString &videoId,
                           const QString &hlsUrl, const QString &captionUrl);
     void applyResolvedPlayerJson(const QString &url, const QString &videoId, const QByteArray &json);
     void applyResolvedHls(const QString &videoId);
     bool repeatsFailedStart(const ResolvedStream &stream) const;
     void acceptStream(ResolvedStream stream);
-    void failStream(const QString &error);
+    void failStream(const QString &error, bool refused = false);
     void rememberPlayer(const QString &id, const QByteArray &body, int expiresInSeconds);
     bool reusablePlayer(const QString &id);
     void forgetPlayer(const QString &id);
     void clearPlayerCache();
     QNetworkReply *requestPlayer(const QString &videoId);
-    void setStreamError(const QString &err);
+    void setStreamError(const QString &err, bool refused = false);
     void setResolvingStream(bool resolving);
     void fetchSponsorSegments(const QString &videoId);
     const YouTubeAuth &ensureYouTubeAuth();
@@ -272,7 +274,9 @@ private:
     QString m_audioError;
     QNetworkReply *m_sponsorReply = nullptr;
     QString m_visitorData;
-    QList<std::function<void()>> m_visitorWaiters;
+    bool m_waitingForVisitor = false;
+    int m_visitorRefusal = 0;
+    QTimer m_playerRetry;
     QString m_resumePath;
     QString m_historyPath;
     bool m_historyWritable = false;
@@ -346,8 +350,9 @@ private:
     double m_currentResumePosition = 0.0;
     QString m_statusMessage;
     QString m_streamError;
+    bool m_streamRefused = false;
     bool m_resolvingStream = false;
-    bool m_canRefreshOnLoadError = false;
+    bool m_canRetryStart = false;
     struct { QString video, audio; } m_failedStart;
     QString m_hwLabel;
     QString m_deviceModel;

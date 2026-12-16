@@ -4,6 +4,7 @@
 #include "deviceprofile.h"
 #include "mpvprofile.h"
 #include "mpvitem.h"
+#include "playbackerror.h"
 #include "innertube.h"
 
 #include <QFile>
@@ -297,15 +298,8 @@ void MpvItem::reportOpenFailure(quint64 generation) {
     if (generation != m_fileGeneration || m_stopped || loaded()) return;
     if (!qEnvironmentVariableIsSet("STREAMHUB_STATS"))
         mpv_request_log_messages(m_mpv, "no");
-    QString message;
-    switch (m_refusalStatus) {
-    case 401:
-    case 407: message = tr("Authentication required (%1).").arg(m_refusalStatus); break;
-    case 403: message = tr("The video service denied access (403)."); break;
-    case 429: message = tr("Too many requests. Try again later (429)."); break;
-    case 451: message = tr("This video is unavailable (451)."); break;
-    default: message = tr("Could not open this video."); break;
-    }
+    const auto message = m_refusalStatus ? playback::refusalMessage(m_refusalStatus)
+                                         : tr("Could not open this video.");
     emit playbackError(message, true, m_refusalStatus == 0);
 }
 
@@ -328,8 +322,7 @@ void MpvItem::onMpvEvents() {
                 const auto offset = line.indexOf(marker);
                 if (offset >= 0) {
                     const auto status = line.mid(offset + marker.size(), 3).toInt();
-                    if (status == 401 || status == 403 || status == 407 || status == 429 || status == 451)
-                        m_refusalStatus = status;
+                    if (playback::isRefusal(status)) m_refusalStatus = status;
                 }
             }
             if (line.contains("HTTP error 403")) reportPlaybackEvent("http-403");

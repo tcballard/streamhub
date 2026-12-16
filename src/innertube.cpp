@@ -328,6 +328,7 @@ ResolvedStream InnerTube::parsePlayerJson(const QByteArray &json, int maxHeight,
     const QJsonObject root = doc.object();
     const QJsonObject status = root.value("playabilityStatus").toObject();
     if (status.value("status").toString() != "OK") {
+        out.refused = !status.value("status").toString().isEmpty();
         out.error = status.value("reason").toString(status.value("status").toString());
         return out;
     }

@@ -2,6 +2,7 @@
 #include "deviceprofile.h"
 #include "tvprofile.h"
 #include "innertube.h"
+#include "playbackerror.h"
 #include "../wpe/custom_site.h"
 
 #include <QColor>
@@ -133,9 +134,30 @@ QNetworkReply *boundedMetadata(QNetworkReply *reply, qint64 limit) {
 }
 
 QByteArray metadataBody(QNetworkReply *reply) {
-    if (reply->error() != QNetworkReply::NoError || reply->property(oversized).toBool())
+    if (reply->error() != QNetworkReply::NoError || reply->property(oversized).toBool()
+        || reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt() >= 400)
         return {};
     return reply->readAll();
+}
+
+int refusalStatus(QNetworkReply *reply) {
+    const int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+    if (playback::isRefusal(status)) return status;
+    switch (reply->error()) {
+    case QNetworkReply::ContentAccessDenied: return 403;
+    case QNetworkReply::AuthenticationRequiredError: return 401;
+    case QNetworkReply::ProxyAuthenticationRequiredError: return 407;
+    default: return 0;
+    }
+}
+
+bool transientPlayerFailure(QNetworkReply *reply) {
+    if (reply->hasRawHeader("Retry-After") || reply->property(oversized).toBool()) return false;
+    const int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+    if (status >= 400) return status == 408 || status == 502 || status == 503 || status == 504;
+    const auto error = reply->error();
+    return error == QNetworkReply::RemoteHostClosedError || error == QNetworkReply::TimeoutError
+        || error == QNetworkReply::TemporaryNetworkFailureError;
 }
 
 QString formatViews(double views) {
@@ -307,11 +329,14 @@ Backend::Backend(QObject *parent, const QString &historyPath, QNetworkAccessMana
     }
     if (!m_benchmark) loadFeedCache();
 
+    m_playerRetry.setSingleShot(true);
+    connect(&m_playerRetry, &QTimer::timeout, this, &Backend::fetchCurrentPlayer);
+
     // Pre-warm TLS and YouTube visitorData so the first play skips handshake + token fetch.
     if (historyPath.isEmpty() && !qEnvironmentVariableIsSet("STREAMHUB_BENCH_FILE")
         && qEnvironmentVariableIsEmpty("OMARCHY_LOOK_SCREENSHOT")) {
         m_nam->connectToHostEncrypted(QStringLiteral("www.youtube.com"), 443);
-        ensureVisitorData({});
+        requestVisitorData();
     }
 
     // Pre-populate frame 1 immediately from disk cache on real app launch.
@@ -612,10 +637,11 @@ void Backend::rememberPlayer(const QString &id, const QByteArray &body, int expi
     }
 }
 
-void Backend::setStreamError(const QString &err) {
-    if (m_streamError == err)
+void Backend::setStreamError(const QString &err, bool refused) {
+    if (m_streamError == err && m_streamRefused == refused)
         return;
     m_streamError = err;
+    m_streamRefused = refused;
     emit streamErrorChanged();
 }
 
@@ -627,14 +653,7 @@ void Backend::setResolvingStream(bool resolving) {
     emit resolvingStreamChanged();
 }
 
-void Backend::ensureVisitorData(std::function<void()> onReady) {
-    if (!m_visitorData.isEmpty()) {
-        if (onReady)
-            onReady();
-        return;
-    }
-    if (onReady)
-        m_visitorWaiters.append(std::move(onReady));
+void Backend::requestVisitorData() {
     if (m_visitorReply)
         return;
 
@@ -645,21 +664,22 @@ void Backend::ensureVisitorData(std::function<void()> onReady) {
     connect(m_visitorReply, &QNetworkReply::finished, this, [this] {
         QNetworkReply *reply = m_visitorReply;
         m_visitorReply = nullptr;
-        if (reply) {
-            const QString vd = InnerTube::extractVisitorData(metadataBody(reply));
-            if (!vd.isEmpty() && vd != m_visitorData) {
-                // A previous request may have completed without visitor data.
-                clearPlayerCache();
-                m_visitorData = vd;
-            }
-            reply->deleteLater();
+        if (!reply) return;
+        reply->deleteLater();
+        // A refusal during startup must also stop the next pending selection.
+        // Missing optional data alone does not prevent playback.
+        m_visitorRefusal = refusalStatus(reply);
+        const QString vd = InnerTube::extractVisitorData(metadataBody(reply));
+        if (!vd.isEmpty() && vd != m_visitorData) {
+            clearPlayerCache();
+            m_visitorData = vd;
         }
-        auto waiters = std::move(m_visitorWaiters);
-        m_visitorWaiters.clear();
-        for (auto &fn : waiters) {
-            if (fn)
-                fn();
+        if (!std::exchange(m_waitingForVisitor, false)) return;
+        if (reply->error() == QNetworkReply::SslHandshakeFailedError) {
+            failStream(tr("Can't connect securely to YouTube. Check your network."));
+            return;
         }
+        fetchCurrentPlayer();
     });
 }
 
@@ -697,7 +717,7 @@ void Backend::applyResolvedHls(const QString &videoId) {
     acceptStream(stream);
 }
 
-void Backend::failStream(const QString &error) {
+void Backend::failStream(const QString &error, bool refused) {
     setResolvingStream(false);
     if (m_previousQuality >= 0 && m_player && m_player->loaded()) {
         // A failed quality lookup should never strand a working stream
@@ -709,7 +729,7 @@ void Backend::failStream(const QString &error) {
         return;
     }
     m_previousQuality = -1;
-    setStreamError(error);
+    setStreamError(error, refused);
     setStatus(error);
 }
 
@@ -795,9 +815,12 @@ void Backend::fetchHlsManifest(const QString &url, const QString &videoId,
 
         // A timeout can fall back to a muxed track. Never route around an
         // explicit service refusal or keep its player metadata for replay.
-        if ((status >= 400 && status < 500 && status != 408)
-            || error == QNetworkReply::ContentAccessDenied || error == QNetworkReply::AuthenticationRequiredError
-            || error == QNetworkReply::ProxyAuthenticationRequiredError) {
+        if (const int refused = refusalStatus(reply)) {
+            forgetPlayer(videoId);
+            failStream(playback::refusalMessage(refused), true);
+            return;
+        }
+        if (status >= 400 && status < 500 && status != 408) {
             forgetPlayer(videoId);
             failStream(tr("Could not load video stream (%1)").arg(netErr));
             return;
@@ -827,7 +850,7 @@ void Backend::applyResolvedPlayerJson(const QString &url, const QString &videoId
     const int targetH = m_preferredQuality > 0 ? m_preferredQuality : m_maxHeight;
     const ResolvedStream stream = InnerTube::parsePlayerJson(json, targetH, m_preferredQuality == 0 && (device::tv() || device::smallArm()));
     if (!stream.ok()) {
-        failStream(!stream.error.isEmpty() ? stream.error : tr("Video unavailable"));
+        failStream(!stream.error.isEmpty() ? stream.error : tr("Video unavailable"), stream.refused);
         return;
     }
 
@@ -899,7 +922,7 @@ void Backend::fetchSponsorSegments(const QString &videoId) {
 void Backend::setPreferredQuality(int height, double currentPosition) {
     if (m_preferredQuality == height || m_previousQuality >= 0)
         return;
-    m_canRefreshOnLoadError = false;
+    m_canRetryStart = false;
     m_failedStart = {};
     if (m_player && m_player->loaded() && !InnerTube::extractVideoId(m_currentUrl).isEmpty())
         m_previousQuality = m_preferredQuality;
@@ -956,8 +979,8 @@ bool Backend::refreshFailedStart(bool allowRefresh) {
     if (id.isEmpty()) return false;
     // The final failed pair must not poison the next selection either.
     forgetPlayer(id);
-    const bool canRefresh = m_canRefreshOnLoadError;
-    m_canRefreshOnLoadError = false;
+    const bool canRefresh = m_canRetryStart;
+    m_canRetryStart = false;
     if (!allowRefresh || !canRefresh || m_preferredQuality > 0) return false;
     m_failedStart = {m_currentVideoStreamUrl, m_currentAudioStreamUrl};
     resolveCurrentVideoStream(m_currentUrl);
@@ -968,7 +991,7 @@ void Backend::retryCurrentVideo() {
     if (!m_playing || m_currentUrl.isEmpty())
         return;
     m_previousQuality = -1;
-    m_canRefreshOnLoadError = false;
+    m_canRetryStart = false;
     m_failedStart = {};
     // A failed load leaves the previous resume request intact. Once a file
     // has made progress prefer that position, even after MPV_EVENT_END_FILE.
@@ -982,13 +1005,20 @@ void Backend::retryCurrentVideo() {
     // links or parsed manifests should outlive the session that issued them.
     clearPlayerCache();
     m_visitorData.clear();
+    m_visitorRefusal = 0;
     resolveCurrentVideoStream(m_currentUrl);
 }
 
-void Backend::fetchPlayerForVideo(const QString &url, const QString &videoId) {
-    if (!m_playing || m_currentUrl != url || m_resolveReply)
+void Backend::fetchCurrentPlayer() {
+    if (!m_playing || !m_resolvingStream || m_resolveReply || m_hlsReply) return;
+    if (const int refused = std::exchange(m_visitorRefusal, 0)) {
+        failStream(playback::refusalMessage(refused), true);
         return;
+    }
 
+    const auto url = m_currentUrl;
+    const auto videoId = InnerTube::extractVideoId(url);
+    if (videoId.isEmpty()) return;
     m_resolveReply = requestPlayer(videoId);
     connect(m_resolveReply, &QNetworkReply::finished, this, [this, url, videoId] {
         QNetworkReply *reply = m_resolveReply;
@@ -1005,8 +1035,19 @@ void Backend::fetchPlayerForVideo(const QString &url, const QString &videoId) {
         if (!m_playing || m_currentUrl != url)
             return;
 
+        if (const int refused = refusalStatus(reply)) {
+            failStream(playback::refusalMessage(refused), true);
+            return;
+        }
         if (!body.isEmpty()) {
             applyResolvedPlayerJson(url, videoId, body);
+            return;
+        }
+        // Share one retry budget with mpv. A dropped connection during
+        // resolution must not start a chain of subsequent media retries.
+        if (m_canRetryStart && m_preferredQuality == 0 && transientPlayerFailure(reply)) {
+            m_canRetryStart = false;
+            m_playerRetry.start(450);
             return;
         }
         if (tooLarge || (status < 400 && error == QNetworkReply::NoError))
@@ -1019,6 +1060,8 @@ void Backend::fetchPlayerForVideo(const QString &url, const QString &videoId) {
 }
 
 void Backend::resolveCurrentVideoStream(const QString &url) {
+    m_playerRetry.stop();
+    m_waitingForVisitor = false;
     if (m_resolveReply) {
         m_resolveReply->disconnect(this);
         m_resolveReply->abort();
@@ -1060,10 +1103,12 @@ void Backend::resolveCurrentVideoStream(const QString &url) {
         return;
     }
 
-    m_visitorWaiters.clear();
-    ensureVisitorData([this, url, videoId] {
-        fetchPlayerForVideo(url, videoId);
-    });
+    if (!m_visitorData.isEmpty() || m_visitorRefusal) {
+        fetchCurrentPlayer();
+    } else {
+        m_waitingForVisitor = true;
+        requestVisitorData();
+    }
 }
 
 QString Backend::deleteLastCharacter(const QString &text) const {
@@ -1371,7 +1416,7 @@ bool Backend::resumeLatest() {
 
 void Backend::updatePlayerState() {
     const bool active = m_playing && m_player && m_player->loaded();
-    if (active) m_canRefreshOnLoadError = false;
+    if (active) m_canRetryStart = false;
     else m_previousPosition = 0;
     updateCheckpointClock();
     notifyPlaybackState(active, active && m_player->paused(), active ? m_player->duration() : 0);
@@ -1480,7 +1525,7 @@ void Backend::playVideo(const QString &url, const QString &title,
         m_preferredQuality = 0;
         emit preferredQualityChanged();
     }
-    m_canRefreshOnLoadError = true;
+    m_canRetryStart = true;
     m_failedStart = {};
     m_checkpointStarted = -1;
     m_remainingCheckpointMs = 5000;
@@ -1539,7 +1584,8 @@ void Backend::stopPlayback() {
     savePlayerProgress();
     if (m_player) m_player->stop();
     attachPlayer(nullptr);
-    m_visitorWaiters.clear();
+    m_playerRetry.stop();
+    m_waitingForVisitor = false;
     fetchSponsorSegments({});
     if (m_resolveReply) {
         m_resolveReply->disconnect(this);
@@ -1556,7 +1602,7 @@ void Backend::stopPlayback() {
     setResolvingStream(false);
     setStreamError({});
     m_previousQuality = -1;
-    m_canRefreshOnLoadError = false;
+    m_canRetryStart = false;
     m_playing = false;
     m_currentUrl.clear();
     m_currentVideoStreamUrl.clear();
