@@ -307,6 +307,8 @@ private:
     struct PlayerResponse {
         QByteArray json;
         QDeadlineTimer deadline;
+        qint64 validUntilUtc;
+        void limitReuse(const ResolvedStream &stream);
     };
     QHash<QString, PlayerResponse> m_playerJsonCache;
     struct Manifest {

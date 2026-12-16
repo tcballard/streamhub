@@ -8,6 +8,7 @@
 #include <QColor>
 #include <QCryptographicHash>
 #include <QCoreApplication>
+#include <QDateTime>
 #include <QDesktopServices>
 #include <QDir>
 #include <QElapsedTimer>
@@ -616,10 +617,25 @@ void Backend::clearPlayerCache() {
     m_playerCacheOrder.clear();
 }
 
+void Backend::PlayerResponse::limitReuse(const ResolvedStream &stream) {
+    // A signed track can have a shorter lifetime than the player response.
+    // Read the absolute deadline without rewriting any signed bytes.
+    static const QRegularExpression expiry(QStringLiteral(
+        "(?:[?&]expire=|/expire/)([0-9]{9,12})(?=[&#/]|$)"));
+    for (const auto *track : {&stream.videoUrl, &stream.audioUrl, &stream.hlsUrl, &stream.captionUrl}) {
+        if (!track->contains("expire")) continue;
+        const auto match = expiry.match(*track);
+        if (match.hasMatch()) validUntilUtc = qMin(validUntilUtc, match.capturedView(1).toLongLong() - 30);
+    }
+}
+
 bool Backend::reusablePlayer(const QString &id) {
     const auto player = m_playerJsonCache.constFind(id);
     if (player == m_playerJsonCache.cend()) return false;
-    if (!player->deadline.hasExpired()) return true;
+    // Monotonic time can stop during suspend. Check wall time as well,
+    // retaining the monotonic limit if the system clock moves backwards.
+    if (!player->deadline.hasExpired() && QDateTime::currentSecsSinceEpoch() < player->validUntilUtc)
+        return true;
     forgetPlayer(id);
     return false;
 }
@@ -629,7 +645,8 @@ void Backend::rememberPlayer(const QString &id, const QByteArray &body, int expi
     // for requests and buffer fill. Unknown lifetimes get a short fallback.
     const auto seconds = expiresInSeconds < 0 ? 300 : qBound(0, expiresInSeconds - 30, 3600);
     forgetPlayer(id);
-    m_playerJsonCache.insert(id, PlayerResponse{body, QDeadlineTimer(seconds * 1000)});
+    m_playerJsonCache.insert(id, PlayerResponse{body, QDeadlineTimer(seconds * 1000),
+                                             QDateTime::currentSecsSinceEpoch() + seconds});
     m_playerCacheOrder.append(id);
     while (m_playerCacheOrder.size() > 6) {
         const QString oldest = m_playerCacheOrder.first();
@@ -755,6 +772,8 @@ void Backend::acceptStream(ResolvedStream stream) {
         failStream(tr("Quality change failed"));
         return;
     }
+    auto player = m_playerJsonCache.find(InnerTube::extractVideoId(m_currentUrl));
+    if (player != m_playerJsonCache.end()) player->limitReuse(stream);
     QVariantList qualities;
     for (int h : stream.availableHeights)
         qualities.append(h);
@@ -860,6 +879,7 @@ void Backend::applyResolvedPlayerJson(const QString &url, const QString &videoId
     // stream immediately instead of probing all 30+ master HLS variants.
     if (!stream.hlsUrl.isEmpty() && (stream.videoUrl.isEmpty() || repeatsFailedStart(stream) ||
         (stream.selectedHeight < targetH && (m_preferredQuality > 0 || stream.selectedHeight < 480)))) {
+        m_playerJsonCache[videoId].limitReuse(stream);
         fetchHlsManifest(url, videoId, stream.hlsUrl, stream.captionUrl);
         return;
     }

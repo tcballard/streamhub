@@ -1107,6 +1107,37 @@ private slots:
         backend.stopPlayback();
     }
 
+    void signedTracksCanExpireBeforeThePlayerResponse() {
+        const auto now = QDateTime::currentSecsSinceEpoch();
+        for (const bool hls : {false, true}) {
+            for (const qint64 ttl : {-30, 18, 660}) {
+                QTemporaryDir dir;
+                PlayerNetwork network;
+                Backend backend(nullptr, dir.filePath("history.json"), &network);
+                backend.setSponsorBlockEnabled(false);
+                backend.playVideo("abcdefghijk", "Signed movie");
+                network.requests.last()->deliver(R"(["Cg0000000000000000000000000000"])");
+                const auto expiry = QByteArray::number(now + ttl);
+                const QByteArray tracks = hls ? QByteArray("\"hlsManifestUrl\":\"https://test.invalid/master.m3u8\"")
+                    : "\"formats\":[{\"height\":360,\"url\":\"https://test.invalid/clip?x=1&expire=" + expiry + "&y=2\"}]";
+                network.requests.last()->deliver("{\"playabilityStatus\":{\"status\":\"OK\"},"
+                     "\"streamingData\":{\"expiresInSeconds\":3600," + tracks + "}}");
+                if (hls) {
+                    QCOMPARE(network.requests.last()->url().path(), "/master.m3u8");
+                    network.requests.last()->deliver("#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1000000,RESOLUTION=1280x720\n"
+                                                     "expire/" + expiry + "/variant.m3u8\n");
+                }
+                QVERIFY(backend.currentVideoStreamUrl().contains(QString::fromLatin1(expiry)));
+                const auto count = network.requests.size();
+                backend.stopPlayback();
+                backend.playVideo("abcdefghijk", "Manual replay");
+                QCOMPARE(network.requests.size(), count + (ttl < 30 ? 1 : 0));
+                QCOMPARE(backend.resolvingStream(), ttl < 30);
+                backend.stopPlayback();
+            }
+        }
+    }
+
     void playReusesVisitorAndResolvesRelativeHlsTracks() {
         QTemporaryDir dir;
         PlayerNetwork network;
