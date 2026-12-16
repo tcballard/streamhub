@@ -17,9 +17,7 @@ Rectangle {
         + "if (!document.getElementById('streamhub-css')) {"
         + "  let css = '::-webkit-scrollbar{display:none!important;width:0!important;height:0!important;}*{scrollbar-width:none!important;}';"
         + "  const h = location.hostname;"
-        + "  if (h.endsWith('bbc.co.uk') && location.pathname.startsWith('/iplayer')) {"
-        + "    css += '#orbit-header,#orb-banner,#orb-footer,.orbit-footer,[data-bbc-container=\"nav\"],.orb-nav-section{display:none!important;}';"
-        + "  } else if (h.includes('primevideo.com') || h.includes('amazon.')) {"
+        + "  if (h.includes('primevideo.com') || h.includes('amazon.')) {"
         + "    css += '#navFooter,.dv-footer,footer,[data-testid=\"upsell-banner\"],#pv-nav-upsell{display:none!important;}';"
         + "  } else if (h.endsWith('netflix.com')) {"
         + "    css += '.member-footer,.site-footer-wrapper{display:none!important;}';"
@@ -59,6 +57,7 @@ Rectangle {
         url: root.serviceUrl
         backgroundColor: "#000000"
         profile: StreamingProfile
+        userScripts.collection: [iPlayerLayout]
         opacity: root.initialLoaded ? 1.0 : 0.0
         Behavior on opacity { NumberAnimation { duration: 180; easing.type: Easing.OutCubic } }
 

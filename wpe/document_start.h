@@ -134,9 +134,7 @@ constexpr const char *kInitScript = R"JS(
             + '*{scrollbar-width:none!important;}';
     const h = location.hostname;
     const host = domain => h === domain || h.endsWith('.' + domain);
-    if (host('bbc.co.uk') && location.pathname.startsWith('/iplayer')) {
-      css += '#orbit-header,#orb-banner,#orb-footer,.orbit-footer,[data-bbc-container="nav"],.orb-nav-section{display:none!important;}';
-    } else if (host('primevideo.com') || host('amazon.com') || host('amazon.co.uk')) {
+    if (host('primevideo.com') || host('amazon.com') || host('amazon.co.uk')) {
       css += '#navFooter,.dv-footer,footer,[data-testid="upsell-banner"],#pv-nav-upsell{display:none!important;}';
     } else if (host('netflix.com')) {
       css += '.member-footer,.site-footer-wrapper{display:none!important;}';
@@ -160,7 +158,6 @@ constexpr const char *kInitScript = R"JS(
 )JS";
 
 // Standalone TV apps keep their provider's sign-in, search and consent UI.
-// Only the TV playback behavior is shared with the original Hub wrapper.
 constexpr const char *kTvPlayback = R"JS(
 (() => {
   if (!window.__streamhubAutoFs) {

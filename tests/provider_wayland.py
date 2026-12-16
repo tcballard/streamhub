@@ -436,7 +436,20 @@ def test(args, root, cleanup):
             "survivors": 0,
         }
 
-    spawn("dbus-daemon", "--session", "--nofork", "--address=" + env["DBUS_SESSION_BUS_ADDRESS"])
+    bus_config = "--session"
+    if args.desktop_entries:
+        # gtk-launch can auto-start the host's document portal on a regular
+        # session bus. Its FUSE mount can outlive the test directory. These
+        # shortcuts only need the peers we start on this private seat.
+        config = root / "launcher-bus.conf"
+        config.write_text("""<busconfig>
+  <type>session</type><listen>unix:tmpdir=/tmp</listen><auth>EXTERNAL</auth>
+  <policy context="default">
+    <allow own="*"/><allow send_destination="*"/><allow receive_sender="*"/>
+  </policy>
+</busconfig>""")
+        bus_config = "--config-file=" + str(config)
+    spawn("dbus-daemon", bus_config, "--nofork", "--address=" + env["DBUS_SESSION_BUS_ADDRESS"])
     until(lambda: (root / "bus").is_socket(), "session bus")
     if args.clocked_audio or args.controls_fps or args.web_audio:
         # Only the policy manager is started. It has no hardware, capture or
@@ -569,15 +582,16 @@ context.objects = [
             binary = args.build / command.split()[0]
             relative = Path("applications") / (ident + ".desktop")
             entry = prefix / "share" / relative
-            icon = icons / (ident + ".svg")
             call("desktop-file-validate", entry)
             lines = entry.read_text().splitlines()
+            managed = "X-StreamHub-Managed=true" in lines
+            icon = icons / (ident + ("-managed" if managed else "") + ".svg")
             if args.previous_entries:
                 assert "Exec=" + command in lines and "TryExec=" + binary.name in lines
                 (root / "bin" / binary.name).symlink_to(binary)
             else:
                 assert "Exec=streamhub-open " + options in lines and "TryExec=streamhub-open" in lines
-            assert "Icon=" + ident in lines
+            assert "Icon=" + icon.stem in lines
             assert (prefix / "share" / icon).is_file() and os.access(binary, os.X_OK)
             (data / relative).symlink_to(entry)
             (data / icon).symlink_to(prefix / "share" / icon)

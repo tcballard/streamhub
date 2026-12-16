@@ -31,6 +31,8 @@
 #include <cstdio>
 
 #ifdef OMARCHY_HAS_WEBENGINE
+#include "../wpe/iplayer.h"
+#include <QtWebEngineCore/QWebEngineScript>
 #include <QtWebEngineQuick/QQuickWebEngineProfile>
 #include <QtWebEngineQuick/qtwebenginequickglobal.h>
 #endif
@@ -278,6 +280,13 @@ int main(int argc, char *argv[]) {
     engine.rootContext()->setContextProperty("backend", &backend);
 #ifdef OMARCHY_HAS_WEBENGINE
     if (!offline && !benchmark && backend.webEngineAvailable()) {
+        QWebEngineScript layout;
+        layout.setName(QStringLiteral("StreamHub iPlayer"));
+        layout.setInjectionPoint(QWebEngineScript::DocumentCreation);
+        layout.setWorldId(QWebEngineScript::ApplicationWorld);
+        layout.setRunsOnSubFrames(false);
+        layout.setSourceCode(QString::fromUtf8(web::kIPlayerLayout));
+        engine.rootContext()->setContextProperty("iPlayerLayout", QVariant::fromValue(layout));
         // Creating the profile starts Chromium workers. Only the embedded
         // pane needs them. Keep one profile across successive pane loads.
         qmlRegisterSingletonType<QQuickWebEngineProfile>("OmarchyStreaming", 1, 0, "StreamingProfile",

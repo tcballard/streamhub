@@ -16,6 +16,7 @@
 #include "browser_controls.h"
 #include "history_focus.h"
 #include "document_start.h"
+#include "iplayer.h"
 #include "profile_owner.h"
 #include "custom_provider.h"
 #include "codec_path.h"
@@ -491,6 +492,7 @@ int main(int argc, char **argv) {
         webkit_user_script_unref(script);
     };
     if (!provider && !diagnostic) inject(web::kInitScript);
+    if (const auto *layout = web::iPlayerLayout(providerId, diagnostic)) inject(layout);
     if (!diagnostic && (television || !provider)) inject(web::kTvPlayback);
     if (!diagnostic && television) {
         inject(web::kTvMediaKeys);

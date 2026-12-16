@@ -6,6 +6,7 @@
 #include <memory>
 #endif
 #include "../wpe/document_start.h"
+#include "../wpe/iplayer.h"
 #include "../wpe/session.h"
 #include "backend.h"
 #include <QJSEngine>
@@ -354,7 +355,8 @@ private slots:
         QVERIFY(!eval("handlers.DOMContentLoaded").toBool());
         eval(QString::fromUtf8(web::kInitScript));
         eval("document.head = { appendChild: s => { style = s; count++ } }; handlers.DOMContentLoaded()");
-        QVERIFY(eval("style.textContent.includes('#orbit-header')").toBool());
+        QVERIFY(eval("style.textContent.includes('scrollbar-width')").toBool());
+        QVERIFY(!eval("style.textContent.includes('#orb-banner')").toBool());
         eval("handlers.DOMContentLoaded(); handlers.play({target:video})");
         QCOMPARE(eval("count").toInt(), 1);
         QCOMPARE(eval("fullscreen").toInt(), 0);
@@ -366,8 +368,58 @@ private slots:
         }
         eval("location.hostname = 'unrelatedyoutube.com'; handlers.play({target:video})");
         QCOMPARE(eval("fullscreen").toInt(), 2);
-        eval("location.hostname = 'unrelatedbbc.co.uk'; style = null; handlers.DOMContentLoaded()");
-        QVERIFY(!eval("style.textContent.includes('#orbit-header')").toBool());
+    }
+
+    void iPlayerLayout() {
+        const auto *script = web::iPlayerLayout("iplayer", false);
+        QVERIFY(script != nullptr);
+        QCOMPARE(web::iPlayerLayout(nullptr, false), script);
+        QVERIFY(!web::iPlayerLayout(nullptr, true));
+        QVERIFY(!web::iPlayerLayout("iplayer", true));
+        for (const auto *id : {"youtube", "itvx", "custom-iplayer"})
+            QVERIFY(!web::iPlayerLayout(id, false));
+
+        QJSEngine js;
+        auto eval = [&](const QString &code) {
+            const auto result = js.evaluate(code);
+            if (result.isError()) QTest::qFail(qPrintable(result.toString()), __FILE__, __LINE__);
+            return result;
+        };
+        eval(R"JS(
+            var location = { protocol: "https:", hostname: "www.bbc.co.uk", pathname: "/iplayer" };
+            var style = null, count = 0, observer = null;
+            var root = { appendChild: s => { style = s; count++ } };
+            var document = { head: null, documentElement: null,
+                getElementById: id => style && style.id === id ? style : null,
+                createElement: tag => ({tag}) };
+            function MutationObserver(fn) {
+                this.observe = () => { observer = fn };
+                this.disconnect = () => { observer = null };
+            }
+        )JS");
+        // Document creation can precede <html>. Stop observing after the
+        // first insertion, even when BBC hydrates or replaces the menu.
+        const auto layout = QString::fromUtf8(script);
+        eval(layout);
+        QVERIFY(eval("observer && !style").toBool());
+        eval("document.documentElement = root; observer()");
+        QVERIFY(eval("!observer && style.tag === 'style'").toBool());
+        QVERIFY(eval("style.textContent.includes('.orbit-header-links')").toBool());
+        QVERIFY(eval("style.textContent.includes('#orb-footer')").toBool());
+        eval(layout);
+        QCOMPARE(eval("count").toInt(), 1);
+        eval("style = null; document.head = root; location.pathname = '/iplayer/search'");
+        eval(layout);
+        QCOMPARE(eval("count").toInt(), 2);
+        eval("style = null; location.pathname = '/iplayer-other'");
+        eval(layout);
+        eval("location.pathname = '/account'");
+        eval(layout);
+        eval("location.pathname = '/iplayer'; location.hostname = 'unrelatedbbc.co.uk'");
+        eval(layout);
+        eval("location.hostname = 'www.bbc.co.uk'; location.protocol = 'http:'");
+        eval(layout);
+        QCOMPARE(eval("count").toInt(), 2);
     }
 
     void tvMediaKeys() {
