@@ -23,6 +23,23 @@
 
 namespace {
 
+// Subtitle commands use the unmodified generation as their reply tag.
+constexpr quint64 loadTag = quint64(1) << 63;
+
+qint64 loadEntryId(const mpv_event_command *reply) {
+    if (reply && reply->result.format == MPV_FORMAT_NODE_MAP && reply->result.u.list) {
+        const auto *map = reply->result.u.list;
+        for (int i = 0; i < map->num; ++i) {
+            const auto &value = map->values[i];
+            if (value.format == MPV_FORMAT_INT64 && QByteArrayView(map->keys[i]) == "playlist_entry_id")
+                return value.u.int64;
+        }
+    }
+    // Older libmpv releases send the command reply without returning an
+    // entry ID. In that case use the first START_FILE after the reply.
+    return 0;
+}
+
 void *getProcAddress(void * /*ctx*/, const char *name) {
     QOpenGLContext *glctx = QOpenGLContext::currentContext();
     if (!glctx)
@@ -295,7 +312,8 @@ void MpvItem::setBuffering(bool opening, bool pausedForCache) {
 }
 
 void MpvItem::reportOpenFailure(quint64 generation) {
-    if (generation != m_fileGeneration || m_stopped || loaded()) return;
+    if (generation != m_fileGeneration || m_fileState != FileState::OpenFailed) return;
+    m_fileState = FileState::Stopped;
     if (!qEnvironmentVariableIsSet("STREAMHUB_STATS"))
         mpv_request_log_messages(m_mpv, "no");
     const auto message = m_refusalStatus ? playback::refusalMessage(m_refusalStatus)
@@ -317,7 +335,7 @@ void MpvItem::onMpvEvents() {
             const QByteArrayView line(msg && msg->text ? msg->text : "");
             // The signed media URL can be denied even after the provider
             // returned a playable manifest. Keep only the status code.
-            if (!m_stopped && !m_waitingForStart && !loaded()) {
+            if ((m_fileState == FileState::Active && !loaded()) || m_fileState == FileState::OpenFailed) {
                 constexpr QByteArrayView marker("HTTP error ");
                 const auto offset = line.indexOf(marker);
                 if (offset >= 0) {
@@ -346,6 +364,19 @@ void MpvItem::onMpvEvents() {
                     }
                 }
             }
+        } else if (ev->event_id == MPV_EVENT_COMMAND_REPLY && ev->reply_userdata == (loadTag | m_fileGeneration)) {
+            // A previous load can be queued in its entirety or superseded
+            // before START_FILE. Counting starts cannot identify a new file.
+            if (m_fileState != FileState::AwaitingReply) continue;
+            if (ev->error < 0) {
+                m_fileState = FileState::Stopped;
+                setBuffering(false, false);
+                emit sourceFailed();
+                emit playbackError(QString::fromUtf8(mpv_error_string(ev->error)));
+                continue;
+            }
+            m_entryId = loadEntryId(static_cast<const mpv_event_command *>(ev->data));
+            m_fileState = FileState::AwaitingStart;
         } else if (ev->event_id == MPV_EVENT_COMMAND_REPLY && ev->reply_userdata == m_fileGeneration) {
             // Only sub-add is tagged with the current file generation. A late
             // error from an earlier video must not disable this video's CC.
@@ -355,8 +386,11 @@ void MpvItem::onMpvEvents() {
             if (!prop || !prop->data)
                 continue;
             const QByteArray name(prop->name);
+            if (m_fileState != FileState::Active &&
+                (name == "seekable" || name == "time-pos" || name == "duration" || name == "media-title"))
+                continue;
             if (name == "seekable" && prop->format == MPV_FORMAT_FLAG) {
-                const bool v = !m_stopped && *static_cast<int *>(prop->data) != 0;
+                const bool v = *static_cast<int *>(prop->data) != 0;
                 if (v != m_seekable) {
                     m_seekable = v;
                     emit seekableChanged();
@@ -368,7 +402,7 @@ void MpvItem::onMpvEvents() {
                     emit pausedChanged();
                 }
             } else if (name == "paused-for-cache" && prop->format == MPV_FORMAT_FLAG) {
-                if (!m_stopped && !m_waitingForStart && (m_opening || loaded()))
+                if (m_fileState == FileState::Active && (m_opening || loaded()))
                     setBuffering(m_opening, *static_cast<int *>(prop->data) != 0);
             } else if (name == "time-pos" && prop->format == MPV_FORMAT_DOUBLE) {
                 const double v = *static_cast<double *>(prop->data);
@@ -402,11 +436,14 @@ void MpvItem::onMpvEvents() {
                 }
             }
         } else if (ev->event_id == MPV_EVENT_START_FILE) {
-            if (m_stopped) continue;
-            m_waitingForStart = false;
+            const auto *start = static_cast<const mpv_event_start_file *>(ev->data);
+            if (m_fileState != FileState::AwaitingStart ||
+                (m_entryId > 0 && start && start->playlist_entry_id != m_entryId)) continue;
+            if (start) m_entryId = start->playlist_entry_id;
+            m_fileState = FileState::Active;
             setBuffering(true, m_pausedForCache);
         } else if (ev->event_id == MPV_EVENT_FILE_LOADED) {
-            if (m_stopped || m_waitingForStart) continue;
+            if (m_fileState != FileState::Active) continue;
             if (!qEnvironmentVariableIsSet("STREAMHUB_STATS"))
                 mpv_request_log_messages(m_mpv, "no");
             reportPlaybackEvent("loaded");
@@ -438,14 +475,23 @@ void MpvItem::onMpvEvents() {
             if (shorter && mpv_set_property_string(m_mpv, "file-local-options/video-timing-offset", "0.020") < 0)
                 qWarning("mpv rejected video-timing-offset");
         } else if (ev->event_id == MPV_EVENT_END_FILE) {
-            if (m_stopped || m_waitingForStart) continue;
             auto *ef = static_cast<mpv_event_end_file *>(ev->data);
+            if (m_fileState != FileState::Active || !ef ||
+                (m_entryId > 0 && ef->playlist_entry_id != m_entryId)) continue;
+            if (ef->reason == MPV_END_FILE_REASON_REDIRECT) {
+                m_entryId = ef->playlist_insert_id;
+                m_fileState = FileState::AwaitingStart;
+                continue;
+            }
+            m_fileState = FileState::Stopped;
             const bool hadLoaded = loaded();
             setLoaded(false);
             setBuffering(false, false);
-            if (ef && ef->reason == MPV_END_FILE_REASON_ERROR) {
+            if (ef->reason == MPV_END_FILE_REASON_ERROR) {
+                emit sourceFailed();
                 reportPlaybackEvent(hadLoaded ? "playback-error" : "open-error");
                 if (!hadLoaded && ef->error == MPV_ERROR_LOADING_FAILED) {
+                    m_fileState = FileState::OpenFailed;
                     // libmpv may queue the HTTP diagnostic just after END_FILE.
                     // Wait only on failure, and ignore a replaced or stopped file.
                     QTimer::singleShot(60, this, [this, generation = m_fileGeneration] {
@@ -454,7 +500,7 @@ void MpvItem::onMpvEvents() {
                 } else {
                     emit playbackError(QString::fromUtf8(mpv_error_string(ef->error)));
                 }
-            } else if (ef && ef->reason == MPV_END_FILE_REASON_EOF) {
+            } else if (ef->reason == MPV_END_FILE_REASON_EOF) {
                 emit playbackEnded();
             }
         }
@@ -467,8 +513,7 @@ void MpvItem::loadDirectStream(const QString &videoUrl, const QString &audioUrl,
         emit playbackError(tr("Playback error"));
         return;
     }
-    m_stopped = false;
-    m_waitingForStart = true;
+    m_fileState = FileState::AwaitingReply;
     setLoaded(false);
     setBuffering(true, false);
     m_state->startMs = selectedAt > 0 ? selectedAt : device::nowMs();
@@ -542,8 +587,9 @@ void MpvItem::startPendingVideo() {
     mpv_request_log_messages(m_mpv, "warn");
     const char *args[] = {"loadfile", url.constData(), "replace", nullptr};
     const int result = context == MpvSharedState::Context::Failed
-        ? MPV_ERROR_VO_INIT_FAILED : mpv_command_async(m_mpv, 0, args);
+        ? MPV_ERROR_VO_INIT_FAILED : mpv_command_async(m_mpv, loadTag | m_fileGeneration, args);
     if (result < 0) {
+        m_fileState = FileState::Stopped;
         setBuffering(false, false);
         emit playbackError(QString::fromUtf8(mpv_error_string(result)));
     }
@@ -592,7 +638,7 @@ void MpvItem::loadUrl(const QString &url) {
 
 void MpvItem::stop() {
     m_pendingVideo.clear();
-    m_stopped = true;
+    m_fileState = FileState::Stopped;
     setLoaded(false);
     if (!m_mpv)
         return;

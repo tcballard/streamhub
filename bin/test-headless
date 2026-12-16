@@ -195,7 +195,8 @@ def run(env):
                  'shelf', 'searchAndRecovery', 'browseDoesNotRequestPlayback', 'refusalFocusAndReturn', 'desktopConnectionRecovery',
                  'historyProtection', 'historyFocus', 'navigationTiming']
         if args.check == 'playback':
-            cases = ['touchPlayback', 'playback', 'captionsAndResume', 'refreshFailedStart', 'mediaServerRefusal',
+            cases = ['touchPlayback', 'playback', 'captionsAndResume', 'queuedPlaybackReplacement',
+                     'refreshFailedStart', 'mediaServerRefusal',
                      'retryAndMenuResume', 'queueControls', 'sameQualityKeepsBuffer', 'qualityRetainsPlaybackState',
                      'qualityRefreshFailure', 'desktopAndTvModes']
             env['TV_TEST_CLIP'] = str(clip)

@@ -1472,6 +1472,9 @@ void Backend::attachPlayer(MpvItem *player) {
     };
     connect(player, &MpvItem::audioUnavailable, this, discardTracks);
     connect(player, &MpvItem::captionsUnavailable, this, discardTracks);
+    // Evict immediately, even if the viewer presses Back while libmpv's
+    // final HTTP diagnostic is still in flight.
+    connect(player, &MpvItem::sourceFailed, this, discardTracks);
     connect(player, &MpvItem::pausedChanged, this, &Backend::updatePlayerState);
     connect(player, &MpvItem::pausedChanged, this, [this, player] {
         if (player->paused()) savePlayerProgress();

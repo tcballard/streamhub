@@ -1541,6 +1541,65 @@ private slots:
         if (!warnings.isEmpty()) qWarning().noquote() << warnings.join('\n');
         QVERIFY(warnings.isEmpty());
     }
+    void queuedPlaybackReplacement_data() {
+        QTest::addColumn<bool>("failed");
+        QTest::newRow("failed-then-slow") << true;
+        QTest::newRow("loaded-then-slow") << false;
+    }
+    void queuedPlaybackReplacement() {
+        const auto clip = qEnvironmentVariable("TV_TEST_CLIP");
+        if (clip.isEmpty()) QSKIP("Requires the EGL playback fixture");
+        QFETCH(bool, failed);
+        QTemporaryDir profile;
+        QVERIFY(profile.isValid());
+        Translator translator(dir.filePath("language"));
+        Theme theme(dir.path());
+        Offline offline;
+        Backend backend(nullptr, profile.filePath("history.json"), &offline, true);
+        QQmlApplicationEngine engine;
+        load(engine, backend, theme, translator);
+        const auto media = QUrl::fromLocalFile(clip).toString();
+        backend.playVideo(media, "First");
+        auto *player = window->findChild<MpvItem *>();
+        QTRY_VERIFY(player && player->loaded() && player->position() > .25);
+        player->stop();
+        QSignalSpy loadChanges(player, &MpvItem::loadedChanged);
+        QSignalSpy errors(player, &MpvItem::playbackError);
+        QSignalSpy ended(player, &MpvItem::playbackEnded);
+        QTcpServer slow;
+        QVERIFY(slow.listen(QHostAddress::LocalHost, 0));
+
+        // Simulate a busy GUI. The outgoing video's events are queued in
+        // libmpv while the viewer stops and selects the next item.
+        player->loadUrl(failed ? QUrl::fromLocalFile(profile.filePath("missing.mp4")).toString() : media);
+        QTest::qSleep(150);
+        player->stop();
+        player->loadUrl(QString("http://127.0.0.1:%1/slow").arg(slow.serverPort()));
+        QTRY_VERIFY(slow.hasPendingConnections());
+        auto *socket = slow.nextPendingConnection();
+        QTRY_VERIFY(socket->peek(16384).contains("\r\n\r\n"));
+        QTest::qWait(160);
+        QCOMPARE(errors.size(), 0);
+        QCOMPARE(loadChanges.size(), 0);
+        QCOMPARE(ended.size(), 0);
+        QVERIFY(player->buffering());
+        socket->write("HTTP/1.1 403 Refused\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+        socket->disconnectFromHost();
+        QTRY_COMPARE(errors.size(), 1);
+        QVERIFY(errors.first().first().toString().contains("403"));
+        QVERIFY(!player->buffering());
+
+        // A real playlist redirect can change the entry ID mid-load.
+        QFile redirect(profile.filePath("redirect.m3u"));
+        QVERIFY(redirect.open(QIODevice::WriteOnly));
+        redirect.write("#EXTM3U\n" + clip.toUtf8() + "\n");
+        redirect.close();
+        player->loadUrl(QUrl::fromLocalFile(redirect.fileName()).toString());
+        QTRY_VERIFY(player->loaded() && player->position() > .25);
+        QCOMPARE(errors.size(), 1);
+        QCOMPARE(ended.size(), 0);
+        backend.stopPlayback();
+    }
     void refreshFailedStart() {
         if (qEnvironmentVariableIsEmpty("TV_TEST_CLIP")) QSKIP("Requires the EGL playback fixture");
         QTemporaryDir profile;

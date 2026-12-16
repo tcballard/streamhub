@@ -65,6 +65,7 @@ signals:
     void captionsAvailableChanged();
     void captionsUnavailable();
     void audioUnavailable();
+    void sourceFailed();
     void pausedChanged();
     void bufferingChanged();
     void positionChanged();
@@ -88,6 +89,9 @@ private:
 
     std::shared_ptr<MpvSharedState> m_state;
     mpv_handle *m_mpv = nullptr;
+    enum class FileState { Stopped, AwaitingReply, AwaitingStart, Active, OpenFailed };
+    FileState m_fileState = FileState::Stopped;
+    qint64 m_entryId = 0;
     quint64 m_fileGeneration = 1;
     int m_refusalStatus = 0;
     bool m_expectAudio = false;
@@ -101,10 +105,8 @@ private:
     void setBuffering(bool opening, bool pausedForCache);
     void reportPlaybackEvent(const char *event) const;
     bool m_seekable = false;
-    bool m_waitingForStart = false;
     bool m_adaptFrameTiming = false;
     bool m_checkFrameTiming = false;
-    bool m_stopped = true;
     bool m_paused = false;
     bool m_opening = false;
     bool m_pausedForCache = false;
